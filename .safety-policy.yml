@@ -1,0 +1,60 @@
+# Safety CLI policy for `nox --session=safety`.
+version: "3.0"
+
+scanning-settings:
+  max-depth: 6
+  # Nox session virtualenvs (and their exported requirements files) are build
+  # artifacts; scanning them reports stale environments instead of the lock file.
+  exclude:
+    - .nox
+    - .venv
+  include-files: []
+  system:
+    targets: []
+
+report:
+  dependency-vulnerabilities:
+    enabled: true
+    auto-ignore-in-report:
+      python:
+        environment-results: true
+        unpinned-requirements: true
+      cvss-severity: []
+      # filelock is a dev-only transitive dependency (safety, virtualenv) and is
+      # not shipped with thymed. Every fix is in filelock>=4.2.2, but safety
+      # itself pins filelock<4.0 (as of safety 3.8.1). Remove these ignores once
+      # safety allows filelock 4.
+      vulnerabilities:
+        SFTY-20261023-16869: &filelock
+          reason: "Dev-only transitive dep; fix (filelock>=4) blocked by safety's own filelock<4.0 pin."
+          expires: "2027-05-31"
+        SFTY-20261020-25530: *filelock
+        SFTY-20261020-81101: *filelock
+        SFTY-20261020-11422: *filelock
+        SFTY-20261017-57659: *filelock
+        SFTY-20261020-18367: *filelock
+        SFTY-20261017-72390: *filelock
+        SFTY-20261017-54654: *filelock
+        SFTY-20261020-13394: *filelock
+        SFTY-20261020-91319: *filelock
+        SFTY-20261023-24590: *filelock
+        SFTY-20261020-34461: *filelock
+        SFTY-20261023-10299: *filelock
+
+fail-scan-with-exit-code:
+  dependency-vulnerabilities:
+    enabled: true
+    fail-on-any-of:
+      cvss-severity:
+        - critical
+        - high
+        - medium
+      exploitability:
+        - critical
+        - high
+        - medium
+
+security-updates:
+  dependency-vulnerabilities:
+    auto-security-updates-limit:
+      - patch
