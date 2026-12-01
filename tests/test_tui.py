@@ -301,7 +301,14 @@ async def test_tui_logic_booster_comprehensive(  # noqa: C901
                 await pilot.pause()
 
                 # Option Buttons hits
-                for opt in ["punch", "charge", "report", "entry", "settings"]:
+                for opt in [
+                    "punch",
+                    "charge",
+                    "report",
+                    "entry",
+                    "journal",
+                    "settings",
+                ]:
                     btn = Button(classes=f"option {opt}")
                     try:
                         await app.action_toggle_sidebar()  # toggle for next opt
@@ -312,3 +319,172 @@ async def test_tui_logic_booster_comprehensive(  # noqa: C901
 
         except Exception as e:
             print(f"Exception during test: {e}")
+
+
+def _journal_codes():
+    """Create two ChargeCodes for the Journal tests."""
+    thymed.ChargeCode("Alpha", "First", 101).write_class()
+    thymed.ChargeCode("Beta", "Second", 202).write_class()
+
+
+async def _launch_journal(app, pilot):
+    await app.action_launch_journal()
+    await pilot.pause()
+    from thymed.tui import Journal
+
+    return app.query_one(Journal)
+
+
+@pytest.mark.asyncio
+async def test_journal_chains_times_and_names(tui_isolated_env):
+    """In times follow the Out above, and Names follow the selected Code."""
+    from textual.widgets import Select, Static
+
+    _journal_codes()
+    app = ThymedApp()
+    async with app.run_test() as pilot:
+        journal = await _launch_journal(app, pilot)
+
+        journal.query_one("#journal_code_0", Select).value = "101"
+        journal.query_one("#journal_out_0", Input).value = "1030"
+        await pilot.pause()
+        assert str(journal.query_one("#journal_name_0", Static).content) == "Alpha"
+        assert str(journal.query_one("#journal_in_1", Static).content) == "10:30"
+        assert str(journal.query_one("#journal_in_2", Static).content) == "--:--"
+
+        def dur(row):
+            return str(journal.query_one(f"#journal_dur_{row}", Static).content)
+
+        # No In time yet, so no duration.
+        assert dur(0) == ""
+        journal.query_one("#journal_in_0", Input).value = "0815"
+        await pilot.pause()
+        assert dur(0) == "2.25 h"
+
+        journal.query_one("#journal_out_1", Input).value = "1000"
+        await pilot.pause()
+        assert dur(1) == "??"  # Out before In
+
+        journal.query_one("#journal_out_1", Input).value = "1115"
+        await pilot.pause()
+        assert dur(1) == "0.75 h"
+        assert dur(2) == ""
+
+        journal.query_one("#journal_out_1", Input).value = "99:99"
+        await pilot.pause()
+        assert str(journal.query_one("#journal_in_2", Static).content) == "??:??"
+        assert dur(1) == "??"
+
+        journal.query_one("#journal_code_0", Select).clear()
+        await pilot.pause()
+        assert str(journal.query_one("#journal_name_0", Static).content) == ""
+
+
+@pytest.mark.asyncio
+async def test_journal_submit_logs_rows(tui_isolated_env):
+    """Submit writes each coded row and skips uncoded breaks."""
+    from textual.widgets import Select
+
+    _journal_codes()
+    # An open punch on Beta should stay the last entry.
+    beta = thymed.get_code(202)
+    beta.times.append((datetime(2026, 11, 30, 16, 0),))
+    beta.write_json()
+
+    app = ThymedApp()
+    async with app.run_test() as pilot:
+        journal = await _launch_journal(app, pilot)
+        journal.query_one("#journal_date", Input).value = "2026-11-02"
+        journal.query_one("#journal_in_0", Input).value = "0800"
+        rows = [("101", "1000"), ("202", "11:30"), (None, "1215"), ("101", "1500")]
+        for row, (code, out) in enumerate(rows):
+            if code:
+                journal.query_one(f"#journal_code_{row}", Select).value = code
+            journal.query_one(f"#journal_out_{row}", Input).value = out
+        await pilot.pause()
+
+        journal.submit()
+        await pilot.pause()
+
+        day = datetime(2026, 11, 2)
+        alpha = thymed.get_code(101)
+        assert alpha.times == [
+            (day.replace(hour=8), day.replace(hour=10)),
+            (day.replace(hour=12, minute=15), day.replace(hour=15)),
+        ]
+        beta = thymed.get_code(202)
+        assert beta.times[0] == (
+            day.replace(hour=10),
+            day.replace(hour=11, minute=30),
+        )
+        assert len(beta.times[-1]) == 1 and beta.is_active
+
+        # The form clears, but keeps the date.
+        assert journal.query_one("#journal_out_0", Input).value == ""
+        assert journal.query_one("#journal_code_0", Select).value is Select.NULL
+        assert journal.query_one("#journal_date", Input).value == "2026-11-02"
+
+
+@pytest.mark.asyncio
+async def test_journal_validation(tui_isolated_env):
+    """Bad rows are rejected and nothing is written."""
+    from textual.widgets import Select
+
+    _journal_codes()
+    app = ThymedApp()
+    async with app.run_test() as pilot:
+        journal = await _launch_journal(app, pilot)
+
+        # Nothing filled in.
+        journal.submit()
+        with pytest.raises(ValueError, match="no In time"):
+            journal.query_one("#journal_code_0", Select).value = "101"
+            journal.collect_entries()
+
+        journal.query_one("#journal_in_0", Input).value = "0900"
+        with pytest.raises(ValueError, match="no Out time"):
+            journal.collect_entries()
+
+        journal.query_one("#journal_out_0", Input).value = "0800"
+        with pytest.raises(ValueError, match="Out must be after In"):
+            journal.collect_entries()
+
+        journal.query_one("#journal_out_0", Input).value = "2561"
+        with pytest.raises(ValueError, match="Row 1 Out"):
+            journal.collect_entries()
+
+        journal.query_one("#journal_out_0", Input).value = "1000"
+        journal.query_one("#journal_date", Input).value = "2026-13-01"
+        with pytest.raises(ValueError, match="Invalid date"):
+            journal.collect_entries()
+        journal.submit()
+        await pilot.pause()
+        assert thymed.get_code(101).times == []
+
+
+@pytest.mark.asyncio
+async def test_journal_date_buttons(tui_isolated_env):
+    """The arrows move the date a day at a time; Today resets it."""
+    from datetime import date
+
+    app = ThymedApp()
+    async with app.run_test() as pilot:
+        journal = await _launch_journal(app, pilot)
+        field = journal.query_one("#journal_date", Input)
+        assert field.value == date.today().isoformat()
+
+        field.value = "20261231"
+        await pilot.click("#journal_next")
+        assert field.value == "2027-01-01"
+        journal.shift_date(-1)
+        await pilot.click("#journal_prev")
+        assert field.value == "2026-12-30"
+        await pilot.click("#journal_today")
+        assert field.value == date.today().isoformat()
+
+        field.value = "garbage"
+        journal.shift_date(1)
+        assert field.value == "garbage"
+
+        await pilot.press("f5")
+        await pilot.pause()
