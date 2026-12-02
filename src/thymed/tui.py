@@ -9,7 +9,7 @@ the dynamic sidebar of functions.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from importlib.metadata import version
 from itertools import cycle
 from pathlib import Path
@@ -109,6 +109,7 @@ class Sidebar(Container):
             Button("ChargeCode Manager", classes="option charge", variant="success"),
             Button("Reporting", classes="option report", variant="success"),
             Button("Entry From", classes="option entry", variant="success"),
+            Button("Journal", classes="option journal", variant="success"),
             Button("Settings", classes="option settings", variant="success"),
         )
         yield Static(LINKS)
@@ -350,17 +351,22 @@ class Reporting(Container):
         )
 
 
-def code_options() -> list[tuple[str, str]]:
-    """Return ``(label, id)`` pairs for every ChargeCode in the database."""
+def code_names() -> dict[str, str]:
+    """Return ``{id: name}`` for every ChargeCode in the database, sorted by id."""
     try:
         with open(thymed._CHARGES) as f:
             codes = json.load(f, object_hook=thymed.object_decoder)
     except (json.JSONDecodeError, OSError):
-        return []
-    return [
-        (f"{code.id} - {code.name}", str(code.id))
+        return {}
+    return {
+        str(code.id): code.name
         for _, code in sorted(codes.items(), key=lambda kv: int(kv[0]))
-    ]
+    }
+
+
+def code_options() -> list[tuple[str, str]]:
+    """Return ``(label, id)`` pairs for every ChargeCode in the database."""
+    return [(f"{id} - {name}", id) for id, name in code_names().items()]
 
 
 class SettingRow(Horizontal):
@@ -662,6 +668,312 @@ class EntryForm(Container):
             )
 
 
+JOURNAL_ROWS = 10
+JOURNAL_COLUMNS = ("Code", "Tag", "In", "Out", "Duration", "Name")
+DATE_FORMATS = ("%Y-%m-%d", "%Y%m%d")
+TIME_FORMATS = ("%H%M", "%H:%M")
+TIME_RESTRICT = r"[0-9:]*"
+
+
+def parse_time(text: str) -> time | None:
+    """Parse ``HHMM`` or ``HH:MM`` into a time.
+
+    Args:
+        text: The time as typed by the user.
+
+    Returns:
+        The parsed time, or ``None`` if the text is blank.
+
+    Raises:
+        ValueError: If the text isn't blank and isn't a valid time.
+    """
+    text = text.strip()
+    if not text:
+        return None
+    for fmt in TIME_FORMATS:
+        try:
+            return datetime.strptime(text, fmt).time()
+        except ValueError:
+            continue
+    raise ValueError(f"Invalid time {text!r}. Use HHMM or HH:MM.")
+
+
+def parse_date(text: str) -> date:
+    """Parse ``YYYY-MM-DD`` or ``YYYYMMDD`` into a date.
+
+    Args:
+        text: The date as typed by the user.
+
+    Returns:
+        The parsed date.
+
+    Raises:
+        ValueError: If the text isn't a valid date.
+    """
+    text = text.strip()
+    for fmt in DATE_FORMATS:
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    raise ValueError(f"Invalid date {text!r}. Use YYYY-MM-DD.")
+
+
+class Journal(ScrollableContainer):
+    """Log multiple ChargeCodes within a single day.
+
+    Pick the date at the top and enter the start of your day in the first
+    In field. On each row, pick a Code and enter the time you stopped
+    working on it; the next row starts when the row above ends. A row
+    with an Out time but no Code is a break and isn't logged. Times are
+    HHMM or HH:MM. Hit Submit to write every completed row.
+    """
+
+    # Info is just a formatted version of the docstring.
+    info = (
+        __doc__.split("\n")[0]
+        + "\n"
+        + " ".join([line.strip() for line in __doc__.split("\n")[1:]])
+    )
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.names = code_names()
+
+    @no_type_check
+    def compose(self) -> ComposeResult:
+        yield Horizontal(
+            Static("Date:", classes="journal-label"),
+            Button("◀", id="journal_prev", compact=True),
+            Input(
+                value=date.today().isoformat(),
+                placeholder="YYYY-MM-DD",
+                restrict=r"[0-9-]*",
+                max_length=10,
+                id="journal_date",
+                compact=True,
+            ),
+            Button("▶", id="journal_next", compact=True),
+            Button("Today", id="journal_today", compact=True),
+            id="journal_datebar",
+        )
+        options = [(id, id) for id in self.names]
+        with Grid(id="journal_grid"):
+            for title in JOURNAL_COLUMNS:
+                yield Static(title, classes="journal-header")
+            for row in range(JOURNAL_ROWS):
+                yield Select(
+                    options, prompt="--", id=f"journal_code_{row}", compact=True
+                )
+                yield Input(
+                    placeholder="tag",
+                    max_length=16,
+                    id=f"journal_tag_{row}",
+                    compact=True,
+                )
+                if row == 0:
+                    yield Input(
+                        placeholder="HHMM",
+                        restrict=TIME_RESTRICT,
+                        max_length=5,
+                        id="journal_in_0",
+                        compact=True,
+                    )
+                else:
+                    yield Static("--:--", id=f"journal_in_{row}", classes="journal-in")
+                yield Input(
+                    placeholder="HHMM",
+                    restrict=TIME_RESTRICT,
+                    max_length=5,
+                    id=f"journal_out_{row}",
+                    compact=True,
+                )
+                yield Static("", id=f"journal_dur_{row}", classes="journal-dur")
+                yield Static("", id=f"journal_name_{row}", classes="journal-name")
+        yield Horizontal(
+            Button("Submit", variant="success", id="journal_submit"),
+            Button("Clear", variant="warning", id="journal_clear"),
+            id="journal_controls",
+        )
+
+    @staticmethod
+    def display_time(text: str) -> str:
+        """Format raw time text for the read-only In column."""
+        try:
+            parsed = parse_time(text)
+        except ValueError:
+            return "??:??"
+        return "--:--" if parsed is None else f"{parsed:%H:%M}"
+
+    @staticmethod
+    def display_duration(start_text: str, end_text: str) -> str:
+        """Format the time between In and Out as decimal hours."""
+        try:
+            start = parse_time(start_text)
+            end = parse_time(end_text)
+        except ValueError:
+            return "??"
+        if start is None or end is None:
+            return ""
+        minutes = (end.hour * 60 + end.minute) - (start.hour * 60 + start.minute)
+        if minutes <= 0:
+            return "??"
+        return f"{minutes / 60:.2f} h"
+
+    def update_times(self) -> None:
+        """Chain each row's In from the Out above, and refresh the durations."""
+        start = self.query_one("#journal_in_0", Input).value
+        for row in range(JOURNAL_ROWS):
+            end = self.query_one(f"#journal_out_{row}", Input).value
+            if row > 0:
+                self.query_one(f"#journal_in_{row}", Static).update(
+                    self.display_time(start)
+                )
+            self.query_one(f"#journal_dur_{row}", Static).update(
+                self.display_duration(start, end)
+            )
+            start = end
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        """Keep the chained In times and durations in sync."""
+        input_id = event.input.id or ""
+        if input_id == "journal_in_0" or input_id.startswith("journal_out_"):
+            event.stop()
+            self.update_times()
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        """Look up the Name for the selected Code."""
+        select_id = event.select.id or ""
+        if not select_id.startswith("journal_code_"):
+            return
+        event.stop()
+        row = select_id.rsplit("_", 1)[1]
+        name = "" if event.value is Select.NULL else self.names.get(event.value, "")
+        self.query_one(f"#journal_name_{row}", Static).update(name)
+
+    def shift_date(self, days: int | None) -> None:
+        """Move the selected date by ``days``, or back to today if ``None``."""
+        field = self.query_one("#journal_date", Input)
+        if days is None:
+            field.value = date.today().isoformat()
+            return
+        try:
+            current = parse_date(field.value)
+        except ValueError as exc:
+            self.notify(str(exc), title="Journal", severity="error")
+            return
+        field.value = (current + timedelta(days=days)).isoformat()
+
+    def collect_entries(self) -> list[tuple[str, datetime, datetime]]:
+        """Read the grid and collect the rows to log.
+
+        Returns:
+            ``(code_id, start, end)`` for every row with a Code.
+
+        Raises:
+            ValueError: With a user-facing message if any row is invalid.
+        """
+        day = parse_date(self.query_one("#journal_date", Input).value)
+        try:
+            start = parse_time(self.query_one("#journal_in_0", Input).value)
+        except ValueError as exc:
+            raise ValueError(f"Row 1 In: {exc}") from exc
+
+        entries = []
+        for row in range(JOURNAL_ROWS):
+            label = f"Row {row + 1}"
+            code = self.query_one(f"#journal_code_{row}", Select).value
+            try:
+                end = parse_time(self.query_one(f"#journal_out_{row}", Input).value)
+            except ValueError as exc:
+                raise ValueError(f"{label} Out: {exc}") from exc
+
+            if code is not Select.NULL:
+                if start is None:
+                    raise ValueError(f"{label} has a Code but no In time.")
+                if end is None:
+                    raise ValueError(f"{label} has a Code but no Out time.")
+                if end <= start:
+                    raise ValueError(f"{label}: Out must be after In.")
+                entries.append(
+                    (
+                        str(code),
+                        datetime.combine(day, start),
+                        datetime.combine(day, end),
+                    )
+                )
+            # The next row always starts when this one ends.
+            start = end
+        return entries
+
+    def submit(self) -> None:
+        """Validate the grid and write every logged row to the database."""
+        try:
+            entries = self.collect_entries()
+        except ValueError as exc:
+            self.notify(str(exc), title="Journal", severity="error")
+            return
+        if not entries:
+            self.notify(
+                "Nothing to log. Pick a Code on at least one row.",
+                title="Journal",
+                severity="warning",
+            )
+            return
+
+        by_code: dict[str, list[tuple[datetime, datetime]]] = {}
+        for code_id, start, end in entries:
+            by_code.setdefault(code_id, []).append((start, end))
+
+        # Make sure every code still exists before writing anything.
+        missing = [code_id for code_id in by_code if code_id not in code_names()]
+        if missing:
+            self.notify(
+                f"ChargeCode(s) no longer in the database: {', '.join(missing)}",
+                title="Journal",
+                severity="error",
+            )
+            return
+
+        for code_id, times in by_code.items():
+            code = thymed.get_code(int(code_id))
+            if code.is_active:
+                # Keep an open punch last, so the next punch still closes it.
+                code.times[-1:-1] = times
+            else:
+                code.times.extend(times)
+            code.write_json()
+
+        hours = sum((end - start).total_seconds() for _, start, end in entries) / 3600
+        day = entries[0][1].date()
+        self.notify(
+            f"Logged {len(entries)} entries ({hours:.2f} h) on {day}.",
+            title="Journal",
+        )
+        self.clear_rows()
+
+    def clear_rows(self) -> None:
+        """Reset every row, keeping the selected date."""
+        for select in self.query(Select):
+            select.clear()
+        for field in self.query(Input):
+            if field.id != "journal_date":
+                field.value = ""
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        """Handle the date and form buttons."""
+        actions = {
+            "journal_prev": lambda: self.shift_date(-1),
+            "journal_next": lambda: self.shift_date(1),
+            "journal_today": lambda: self.shift_date(None),
+            "journal_submit": self.submit,
+            "journal_clear": self.clear_rows,
+        }
+        if event.button.id in actions:
+            event.stop()
+            actions[event.button.id]()
+
+
 class Body(Container):
     """The Body is a container in the app that has dynamic widgets inside.
 
@@ -673,12 +985,11 @@ class Body(Container):
     the sidebar menu or keybindings.
     """
 
-    applet = reactive(PunchForm(id="applet"))
-
     @no_type_check
     def compose(self) -> ComposeResult:
         yield InfoPane(id="info")
-        yield self.applet
+        # Build a fresh applet per app; a class-level widget would be shared.
+        yield PunchForm(id="applet")
 
 
 class AddScreen(ModalScreen):
@@ -770,6 +1081,7 @@ class ThymedApp(App[None]):
         ("f2", "launch_chargecode", "ChargeCode Manager"),
         ("f3", "launch_entry", "Entry Form"),
         ("f4", "launch_report", "Reporting"),
+        ("f5", "launch_journal", "Journal"),
         ("f12", "launch_settings", "Settings"),
         Binding("escape", "app.quit", "Quit", show=True),
     ]
@@ -826,6 +1138,13 @@ class ThymedApp(App[None]):
         """This method 'launches' the entry applet."""
         await self.query_one("#applet").remove()
         new = EntryForm(id="applet")
+        self.query_one(InfoPane).info = new.info
+        self.query_one(Body).mount(new)
+
+    async def action_launch_journal(self) -> None:
+        """This method 'launches' the journal applet."""
+        await self.query_one("#applet").remove()
+        new = Journal(id="applet")
         self.query_one(InfoPane).info = new.info
         self.query_one(Body).mount(new)
 
@@ -906,6 +1225,9 @@ class ThymedApp(App[None]):
         elif "entry" in classes:
             self.action_toggle_sidebar()
             await self.action_launch_entry()
+        elif "journal" in classes:
+            self.action_toggle_sidebar()
+            await self.action_launch_journal()
         elif "settings" in classes:
             self.action_toggle_sidebar()
             await self.action_launch_settings()

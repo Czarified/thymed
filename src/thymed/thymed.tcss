@@ -267,3 +267,67 @@ Version {
     text-align: center;
     padding: 1;
 }
+
+Journal {
+    padding: 0 1;
+}
+
+#journal_datebar {
+    height: 1;
+    margin: 1 0;
+}
+
+#journal_datebar .journal-label {
+    width: auto;
+    padding: 0 1;
+    color: mediumspringgreen;
+}
+
+#journal_datebar Button {
+    margin: 0 1;
+    min-width: 5;
+}
+
+#journal_date {
+    width: 14;
+}
+
+#journal_grid {
+    grid-size: 6;
+    grid-columns: 16 14 9 9 10 1fr;
+    grid-rows: 1;
+    grid-gutter: 1 1;
+    height: auto;
+}
+
+#journal_grid .journal-header {
+    background: $boost;
+    color: springgreen;
+    text-style: bold underline;
+    padding: 0 1;
+}
+
+#journal_grid .journal-in {
+    color: $text-muted;
+    padding: 0 1;
+}
+
+#journal_grid .journal-dur {
+    color: $text;
+    text-align: right;
+    padding: 0 1;
+}
+
+#journal_grid .journal-name {
+    color: mediumspringgreen;
+    text-style: italic;
+}
+
+#journal_controls {
+    height: auto;
+    margin: 1 0;
+}
+
+#journal_controls Button {
+    margin-right: 2;
+}
