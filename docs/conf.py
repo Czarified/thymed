@@ -2,7 +2,7 @@
 
 project = "Thymed"
 author = "Benjamin Crews"
-copyright = "2022, Benjamin Crews"
+copyright = "2026, Benjamin Crews"
 extensions = [
     "sphinx.ext.autodoc",
     "sphinx.ext.napoleon",
