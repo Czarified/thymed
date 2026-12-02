@@ -1,12 +1,12 @@
 """Tests for the Thymed TUI."""
 
 import sys
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from textual.widgets import Button, DataTable, Input
+from textual.widgets import Button, Input
 
 import thymed
 from thymed.thymer import Thymer
@@ -25,6 +25,7 @@ def tui_isolated_env(tmp_path):
     mock_dir.mkdir()
     data_file = mock_dir / "data.dat"
     charges_file = mock_dir / "charges.json"
+    config_file = mock_dir / "config.toml"
     data_file.write_text("{}")
     charges_file.write_text("{}")
 
@@ -32,6 +33,7 @@ def tui_isolated_env(tmp_path):
     orig_options = thymed.__OPTIONS.copy()
     orig_data = thymed._DATA
     orig_charges = thymed._CHARGES
+    orig_config = thymed._CONFIG
 
     # Update mutable dict - THIS IS THE KEY
     thymed.__OPTIONS.clear()
@@ -48,6 +50,8 @@ def tui_isolated_env(tmp_path):
     # Also update constants
     thymed._DATA = data_file
     thymed._CHARGES = charges_file
+    # Settings changed from the TUI must never touch the real config.
+    thymed._CONFIG = config_file
 
     # Also update __main__ if it's imported
     if "thymed.__main__" in sys.modules:
@@ -62,6 +66,7 @@ def tui_isolated_env(tmp_path):
     thymed.__OPTIONS.update(orig_options)
     thymed._DATA = orig_data
     thymed._CHARGES = orig_charges
+    thymed._CONFIG = orig_config
 
 
 @pytest.mark.asyncio
@@ -146,13 +151,10 @@ async def test_tui_logic_booster_comprehensive(  # noqa: C901
     mock_on_mount, tui_isolated_env
 ):
     """Hit logic in tui.py safely using direct method calls."""
-    from thymed.tui import EntryForm, PunchForm, Reporting, Statblock, Version
+    from thymed.tui import EntryForm, PunchForm, Reporting, Version
 
     # Isolated hits
     Version().render()
-    sb = Statblock()
-    sb.timecard = thymed.TimeCard(0)  # Default from conftest
-    sb.period = "Day"
     ef = EntryForm()
     ef.get_data()
 
@@ -265,25 +267,7 @@ async def test_tui_logic_booster_comprehensive(  # noqa: C901
                 await app.action_launch_report()
                 await pilot.pause()
                 applet = app.query_one(Reporting)
-                applet.get_codes()
-                try:
-                    await applet.cycle_period(
-                        Button.Pressed(applet.query_one("#period", Button))
-                    )
-                except Exception:
-                    pass
-                try:
-                    await applet.write_excel(
-                        Button.Pressed(applet.query_one("#export", Button))
-                    )
-                except Exception:
-                    pass
-                try:
-                    applet.on_data_table_row_selected(
-                        DataTable.RowSelected(applet.query_one(DataTable), "0")
-                    )
-                except Exception:
-                    pass
+                applet.refresh_report()
 
                 # Entry Form Setup
                 await app.action_launch_entry()
@@ -488,3 +472,243 @@ async def test_journal_date_buttons(tui_isolated_env):
 
         await pilot.press("f5")
         await pilot.pause()
+
+
+def _report_codes():
+    """Two ChargeCodes with closed punches on known days, plus an empty one."""
+    today = datetime.combine(date.today(), datetime.min.time())
+    alpha = thymed.ChargeCode("Alpha", "First", 101)
+    alpha.write_class()
+    alpha.times = [
+        (today.replace(hour=8), today.replace(hour=10, minute=30)),
+        (today.replace(hour=13), today.replace(hour=14)),
+        (today - timedelta(days=2, hours=-9), today - timedelta(days=2, hours=-12)),
+        # Outside a Week, inside a Month.
+        (today - timedelta(days=20, hours=-9), today - timedelta(days=20, hours=-10)),
+    ]
+    alpha.write_json()
+    beta = thymed.ChargeCode("Beta", "Second", 202)
+    beta.write_class()
+    beta.times = [(today.replace(hour=15), today.replace(hour=15, minute=45))]
+    beta.write_json()
+    thymed.ChargeCode("Gamma", "Never used", 303).write_class()
+
+
+def test_report_helpers(tui_isolated_env):
+    """Daily hours fill every day; durations and share bars format nicely."""
+    from thymed.tui import daily_hours, format_duration, share_bar
+
+    _report_codes()
+    end = date.today()
+    hours = daily_hours(101, end - timedelta(days=6), end)
+    assert len(hours) == 7
+    assert hours.iloc[-1] == pytest.approx(3.5)
+    assert hours.iloc[-3] == pytest.approx(3.0)
+    assert hours.sum() == pytest.approx(6.5)
+    # A code with no punches, and one that doesn't exist, are all zeros.
+    assert daily_hours(303, end - timedelta(days=6), end).sum() == 0
+    assert daily_hours(999, end - timedelta(days=6), end).sum() == 0
+
+    assert format_duration(6.5) == "6h 30m"
+    assert format_duration(0.75) == "0h 45m"
+    assert share_bar(0.5, 4) == "██░░"
+    assert share_bar(2.0, 4) == "████"
+
+
+@pytest.mark.asyncio
+async def test_reporting_multiple_codes(tui_isolated_env):
+    """Several codes plot at once, keep their colors, and get totals."""
+    from textual.widgets import DataTable, Select, SelectionList
+
+    from thymed.tui import SERIES_COLORS, Reporting
+
+    _report_codes()
+    thymed.__OPTIONS["database"]["default"] = 101
+    app = ThymedApp()
+    async with app.run_test(size=(140, 50)) as pilot:
+        await app.action_launch_report()
+        await pilot.pause()
+        report = app.query_one(Reporting)
+        stats = report.query_one("#report_stats", DataTable)
+
+        # The default code starts selected, over the default Month.
+        assert report.selected == ["101"]
+        assert stats.row_count == 1
+        assert str(stats.get_row_at(0)[2]) == "7h 30m"
+
+        codes = report.query_one(SelectionList)
+        codes.select("202")
+        await pilot.pause()
+        assert report.selected == ["101", "202"]
+        # One row per code, plus the grand total.
+        assert stats.row_count == 3
+        assert str(stats.get_row_at(2)[2]) == "8h 15m"
+
+        # Dropping the first code doesn't repaint the second.
+        beta_color = report.color("202")
+        codes.deselect("101")
+        await pilot.pause()
+        assert report.color("202") == beta_color == SERIES_COLORS[1]
+        assert stats.row_count == 1
+
+        # A shorter period drops the older punch.
+        codes.select("101")
+        report.query_one("#report_period", Select).value = "Week"
+        await pilot.pause()
+        assert report.color("101") == SERIES_COLORS[0]
+        assert str(stats.get_row_at(0)[2]) == "6h 30m"
+        assert "Week" in str(stats.border_title)
+
+        # Quarter plots weekly buckets without trouble.
+        report.query_one("#report_period", Select).value = "Quarter"
+        await pilot.pause()
+        assert report.period == "Quarter"
+
+
+@pytest.mark.asyncio
+async def test_reporting_selection_limit(tui_isolated_env):
+    """Only as many codes as there are series colors can be selected."""
+    from textual.widgets import SelectionList
+
+    from thymed.tui import SERIES_COLORS, Reporting
+
+    for i in range(len(SERIES_COLORS) + 1):
+        thymed.ChargeCode(f"Code{i}", "", 500 + i).write_class()
+    app = ThymedApp()
+    async with app.run_test() as pilot:
+        await app.action_launch_report()
+        await pilot.pause()
+        report = app.query_one(Reporting)
+        report.query_one(SelectionList).select_all()
+        await pilot.pause()
+        assert len(report.selected) == len(SERIES_COLORS)
+        assert len(report.query_one(SelectionList).selected) == len(SERIES_COLORS)
+
+
+@pytest.mark.asyncio
+async def test_reporting_export(tui_isolated_env, tmp_path):
+    """Export writes one workbook and one CSV for the selected codes."""
+    import pandas as pd
+    from textual.widgets import SelectionList
+
+    from thymed.tui import Reporting
+
+    _report_codes()
+    thymed.__OPTIONS["reporting"] = {"export_dir": str(tmp_path)}
+    app = ThymedApp()
+    async with app.run_test() as pilot:
+        await app.action_launch_report()
+        await pilot.pause()
+        report = app.query_one(Reporting)
+        codes = report.query_one(SelectionList)
+        codes.deselect_all()
+        await pilot.pause()
+        report.write_excel()  # Nothing selected: just a warning.
+        assert not list(tmp_path.glob("thymed_*"))
+
+        codes.select("101")
+        codes.select("202")
+        await pilot.pause()
+        report.write_excel()
+
+    stem = f"thymed_month_{date.today():%Y-%m-%d}"
+    summary = pd.read_excel(tmp_path / f"{stem}.xlsx", sheet_name="Summary")
+    assert list(summary.code) == ["Alpha", "Beta"]
+    assert list(summary.hours) == [7.5, 0.75]
+    entries = pd.read_csv(tmp_path / f"{stem}.csv")
+    assert sorted(entries.code_id.unique()) == [101, 202]
+
+
+def test_report_buckets():
+    """Clustered bars coarsen as bars pile up; sums survive bucketing."""
+    import pandas as pd
+
+    from thymed.tui import bucket, bucket_for
+
+    assert bucket_for("Month", "line", 8) == "D"
+    assert bucket_for("Year", "stacked", 1) == "W-MON"
+    assert bucket_for("Year", "cumulative", 8) == "D"
+    assert bucket_for("Week", "clustered", 3) == "D"
+    assert bucket_for("Month", "clustered", 1) == "D"
+    assert bucket_for("Month", "clustered", 3) == "W-MON"
+    assert bucket_for("Year", "clustered", 3) == "MS"
+    assert bucket_for("Year", "clustered", 8) == "MS"
+
+    days = pd.DatetimeIndex([date(2026, 11, 1) + timedelta(days=i) for i in range(45)])
+    data = pd.DataFrame({"1": [1.0] * 45, "2": [0.5] * 45}, index=days)
+    for freq in ("D", "W-MON", "MS"):
+        summed = bucket(data, freq)
+        assert summed.sum().tolist() == [45.0, 22.5]
+    assert bucket(data, "W-MON").index[0].weekday() == 0
+    assert bucket(data, "MS").index[0] == pd.Timestamp(2026, 11, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chart", ["line", "cumulative", "stacked", "clustered"])
+async def test_reporting_chart_types(tui_isolated_env, chart):
+    """Every chart type draws, short and long periods, without changing totals."""
+    from textual.widgets import DataTable, Select, SelectionList, Static
+
+    from thymed.tui import Reporting
+
+    _report_codes()
+    thymed.__OPTIONS["database"]["default"] = 101
+    app = ThymedApp()
+    async with app.run_test(size=(140, 50)) as pilot:
+        await app.action_launch_report()
+        await pilot.pause()
+        report = app.query_one(Reporting)
+        report.query_one(SelectionList).select("202")
+        report.query_one("#report_chart", Select).value = chart
+        await pilot.pause()
+        assert report.chart == chart
+
+        stats = report.query_one("#report_stats", DataTable)
+        assert str(stats.get_row_at(2)[2]) == "8h 15m"
+        plotted = report.plotted
+        assert list(plotted.columns) == ["101", "202"]
+        if chart == "cumulative":
+            assert plotted.iloc[-1].tolist() == [7.5, 0.75]
+        else:
+            assert plotted.sum().tolist() == [7.5, 0.75]
+        caption = str(report.query_one("#report_range", Static).content)
+        expected = {"cumulative": "running", "clustered": "weekly"}
+        assert f"{expected.get(chart, 'daily')} totals" in caption
+
+        report.query_one("#report_period", Select).value = "Year"
+        await pilot.pause()
+        assert str(stats.get_row_at(2)[2]) == "8h 15m"
+        if chart != "cumulative":
+            assert len(report.plotted) < 60  # Weekly or monthly buckets.
+
+
+@pytest.mark.asyncio
+async def test_reporting_remembers_choices(tui_isolated_env):
+    """Period and chart type are saved, reloaded, and validated."""
+    import toml
+    from textual.widgets import Select
+
+    from thymed.tui import DEFAULT_CHART, Reporting
+
+    _report_codes()
+    app = ThymedApp()
+    async with app.run_test() as pilot:
+        await app.action_launch_report()
+        await pilot.pause()
+        report = app.query_one(Reporting)
+        report.query_one("#report_period", Select).value = "Quarter"
+        report.query_one("#report_chart", Select).value = "stacked"
+        await pilot.pause()
+        saved = toml.loads(thymed._CONFIG.read_text())
+        assert saved["reporting"] == {"period": "Quarter", "chart": "stacked"}
+
+        # A fresh applet opens with the saved choices.
+        await app.action_launch_report()
+        await pilot.pause()
+        report = app.query_one(Reporting)
+        assert (report.period, report.chart) == ("Quarter", "stacked")
+        assert report.query_one("#report_chart", Select).value == "stacked"
+
+    # Unknown stored values fall back to the defaults.
+    thymed.__OPTIONS["reporting"]["chart"] = "pie"
+    assert Reporting().chart == DEFAULT_CHART
