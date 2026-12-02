@@ -238,16 +238,67 @@ RemoveScreen {
     text-align: right;
 }
 
-Reporting > Grid {
-    grid-size: 2;
-    grid-rows: 2fr 1fr;
-    grid-columns: 3fr 1fr;
-    padding: 0 0;
+Reporting {
+    padding: 0 1;
 }
 
-Reporting Container {
-    align: center top;
-    content-align: center top;
+#report_toolbar {
+    height: 3;
+    margin-bottom: 1;
+}
+
+#report_period {
+    width: 28;
+}
+
+#report_chart {
+    width: 24;
+    margin-left: 1;
+}
+
+#report_range {
+    width: 1fr;
+    height: 3;
+    content-align: center middle;
+    color: $text-muted;
+}
+
+#report_toolbar Button {
+    min-width: 12;
+}
+
+#report_main {
+    height: 1fr;
+    min-height: 12;
+}
+
+#report_plot {
+    width: 1fr;
+    border: round $primary 50%;
+    border-title-color: springgreen;
+    border-title-style: bold;
+}
+
+#report_codes {
+    width: 34;
+    margin-left: 1;
+    border: round $primary 50%;
+    border-title-color: springgreen;
+    border-title-style: bold;
+    border-subtitle-color: $text-muted;
+}
+
+#report_codes:focus {
+    border: round springgreen;
+}
+
+#report_stats {
+    height: auto;
+    max-height: 12;
+    margin-top: 1;
+    border: round $primary 50%;
+    border-title-color: springgreen;
+    border-title-style: bold;
 }
 
 Window {

@@ -9,16 +9,17 @@ the dynamic sidebar of functions.
 from __future__ import annotations
 
 import json
+import math
 from datetime import date, datetime, time, timedelta
 from importlib.metadata import version
-from itertools import cycle
 from pathlib import Path
-from typing import no_type_check
+from typing import Any, no_type_check
 
-# import pandas as pd
+import pandas as pd
 import textual
 from rich.console import RenderableType
 from rich.table import Table
+from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Grid, Horizontal, ScrollableContainer
@@ -37,6 +38,7 @@ from textual.widgets import (
     Header,
     Input,
     Select,
+    SelectionList,
     Static,
 )
 
@@ -71,15 +73,77 @@ LOGO = """
 ░█░ █▀█ ░█░ █░▀░█ ██▄ █▄▀ ▄
 """
 
-PERIODS = cycle(
-    (
-        ("Week", timedelta(days=7)),
-        ("BiWeek", timedelta(days=14)),
-        ("Month", timedelta(days=30)),
-        ("Quarter", timedelta(days=90)),
-        ("Year", timedelta(days=365)),
-    )
+# Reporting periods: key -> (label, days).
+PERIODS = {
+    "Week": ("Week · 7 days", 7),
+    "BiWeek": ("BiWeek · 14 days", 14),
+    "Month": ("Month · 30 days", 30),
+    "Quarter": ("Quarter · 90 days", 90),
+    "Year": ("Year · 365 days", 365),
+}
+DEFAULT_PERIOD = "Month"
+
+# Chart types: key -> label.
+CHARTS = {
+    "line": "Line",
+    "cumulative": "Cumulative line",
+    "stacked": "Stacked bar",
+    "clustered": "Clustered bar",
+}
+DEFAULT_CHART = "line"
+
+# Time buckets, finest first: key -> caption word.
+BUCKETS = {"D": "daily", "W-MON": "weekly", "MS": "monthly"}
+
+# Clustered bars draw one bar per code per bucket. Past about this many
+# bars they run together, so the buckets get coarser instead.
+MAX_CLUSTERED_BARS = 40
+
+
+def bucket_for(period: str, chart: str, n_codes: int) -> str:
+    """Pick the time bucket for a chart.
+
+    Running totals stay smooth day by day. Lines and stacked bars are
+    daily up to a month, then weekly (starting Monday). Clustered bars
+    take the finest bucket that keeps the bar count readable.
+    """
+    days = PERIODS[period][1]
+    if chart == "cumulative":
+        return "D"
+    if chart != "clustered":
+        return "D" if days <= 30 else "W-MON"
+    counts = {"D": days, "W-MON": days // 7 + 1, "MS": days // 30 + 1}
+    for freq, count in counts.items():
+        if count * max(1, n_codes) <= MAX_CLUSTERED_BARS:
+            return freq
+    return "MS"
+
+
+def bucket(data: pd.DataFrame, freq: str) -> pd.DataFrame:
+    """Sum daily hours into ``freq`` buckets, each labelled by its first day."""
+    if freq == "D":
+        return data
+    return data.resample(freq, label="left", closed="left").sum()
+
+
+# Categorical series colors, in fixed order. Codes get the lowest free
+# slot when selected, so a code keeps its color while it stays selected.
+SERIES_COLORS = (
+    "#338ced",  # blue
+    "#e76624",  # orange
+    "#00a888",  # aqua
+    "#d28e05",  # yellow
+    "#e24d8b",  # magenta
+    "#0aac23",  # green
+    "#9887ef",  # violet
+    "#eb6263",  # red
 )
+
+
+def hex_to_rgb(color: str) -> tuple[int, int, int]:
+    """Convert ``"#rrggbb"`` to an RGB tuple (Plotext's color format)."""
+    color = color.lstrip("#")
+    return (int(color[0:2], 16), int(color[2:4], 16), int(color[4:6], 16))
 
 
 class Title(Static):
@@ -204,34 +268,46 @@ class ChargeManager(ScrollableContainer):
         )
 
 
-class Statblock(Container):
-    """A Block of statistics."""
+def daily_hours(code_id: int, start: date, end: date) -> pd.Series:
+    """Hours charged to a ChargeCode on each day from ``start`` to ``end``.
 
-    timecard: reactive[TimeCard | None] = reactive(None, recompose=True)
-    period: reactive[str | None] = reactive("Week", recompose=True)
-    delta: reactive[timedelta | None] = reactive(timedelta(days=7), recompose=True)
+    Every day in the range is present, so days without work are ``0.0``.
+    Open punches (still clocked in) have no duration and don't count.
+    """
+    days = pd.date_range(start, end, freq="D")
+    try:
+        df = TimeCard(int(code_id)).general_report(
+            datetime.combine(start, time.min), datetime.combine(end, time.max)
+        )
+        hours = df.duration.dt.total_seconds() / 3600
+        by_day = hours.groupby(df.clock_in.dt.normalize()).sum()
+    except (ThymedError, AttributeError, KeyError, TypeError, ValueError):
+        # No punches at all (or a code that's gone missing).
+        by_day = pd.Series(dtype=float)
+    return by_day.reindex(days, fill_value=0.0).astype(float)
 
-    @no_type_check
-    def compose(self) -> ComposeResult:
-        end = datetime.today()
-        start = end - self.delta
-        try:
-            self.data = self.timecard.general_report(start, end)
-        except AttributeError:
-            self.data = "Data and Statistics"
-        yield Static(f"Period = {self.period}")
-        yield Static(f"Days = {self.delta.days}")
+
+def format_duration(hours: float) -> str:
+    """Format decimal hours as ``"12h 05m"``."""
+    minutes = int(round(hours * 60))
+    return f"{minutes // 60}h {minutes % 60:02d}m"
+
+
+def share_bar(fraction: float, width: int = 10) -> str:
+    """A small text bar showing ``fraction`` (0-1) of ``width`` cells."""
+    filled = int(round(max(0.0, min(1.0, fraction)) * width))
+    return "█" * filled + "░" * (width - filled)
 
 
 class Reporting(Container):
     """Reporting functionality.
 
-    This applet can pull a TimeCard for a given ChargeCode.
-    Simply select the desired ChargeCode from the datatable
-    and the graph will update automatically. The reporting period
-    can be modified via the toggle button (current period graphed
-    is written in the button). Results can also be exported for
-    long term storage or additional processing.
+    Plot hours over time for one or more ChargeCodes at once. Tick codes
+    in the list on the right to add them to the graph, and choose the
+    reporting period and chart type from the dropdowns (both are
+    remembered for next time). The totals table sums up each
+    code over the period. Export writes the selected codes to Excel and
+    CSV in your export folder (see Settings).
     """
 
     # Info is just a formatted version of the docstring.
@@ -241,114 +317,290 @@ class Reporting(Container):
         + " ".join([line.strip() for line in __doc__.split("\n")[1:]])
     )
 
-    # TODO: Initialize the code to be the Thymed default code option.
-    code: reactive[str | None] = reactive(0)
-    name: reactive[str | None] = reactive(None)
-    delta: reactive[timedelta] = reactive(timedelta(days=35))
-    codes = reactive(DataTable(name="ChargeCodes"))
-    # plot = reactive(None, recompose=True)
-    plot = PlotextPlot()
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Load the ChargeCode names and the last period and chart used."""
+        super().__init__(*args, **kwargs)
+        self.names = code_names()
+        period = thymed.get_setting("reporting", "period", DEFAULT_PERIOD)
+        self.period = period if period in PERIODS else DEFAULT_PERIOD
+        chart = thymed.get_setting("reporting", "chart", DEFAULT_CHART)
+        self.chart = chart if chart in CHARTS else DEFAULT_CHART
+        # What the graph shows right now (after bucketing / running totals).
+        self.plotted = pd.DataFrame()
+        # Color follows the code, not its position in the selection, so
+        # (de)selecting one code never repaints the others.
+        self.slots: dict[str, int] = {}
 
-    def get_codes(self) -> Table:
-        """Function to retrieve Thymed data."""
-        # WTF does clear even do??
-        # I need to hard reset it to get the behavior I want.
-        self.codes.clear(columns=True)
-        self.codes = DataTable(name="ChargeCodes")
-        self.codes.add_columns("ID", "NAME")
+    @property
+    def date_range(self) -> tuple[date, date]:
+        """First and last day (inclusive) of the reporting period."""
+        _, days = PERIODS[self.period]
+        end = date.today()
+        return end - timedelta(days=days - 1), end
 
-        with open(thymed._CHARGES) as f:
-            try:
-                codes = json.load(f, object_hook=thymed.object_decoder)
+    @property
+    def selected(self) -> list[str]:
+        """Selected code ids, in the order they were given a color."""
+        return sorted(self.slots, key=self.slots.__getitem__)
 
-                # Sort the codes dictionary by key (code id)
-                sorted_codes = sorted(codes.items(), key=lambda kv: int(kv[0]))
-                codes = [x[1] for x in sorted_codes]
-            except json.JSONDecodeError:  # pragma: no cover
-                self.notify("Got JSON Error", severity="error")
-                # If the file is completely blank, we will get an error
-                codes = dict()
-
-        for code in codes:
-            self.codes.add_row(str(code.id), code.name)
-
-    def on_mount(self):
-        """Initialize the plot."""
-        self.plot = self.query_one(PlotextPlot)
-        plt = self.plot.plt
-        y = plt.sin()  # sinusoidal test signal
-        plt.scatter(y)
-        plt.title("Scatter Plot")
-
-    def on_data_table_row_selected(self, event: DataTable.RowSelected):
-        """What to do when a new row is selected."""
-        id, name = event.data_table.get_row(event.row_key)
-        self.code = int(id)
-        self.name = name
-        self.replot()
-
-    def replot(self) -> None:
-        """Call whenever we need to redo the plot."""
-        plt = self.plot.plt
-        card = TimeCard(self.code)
-        end = datetime.today()
-        start = end - self.delta
-        try:
-            df = card.general_report(start, end)
-            plot_data = df["hours"].groupby(df["date"]).sum()
-            # TODO: Make the plot show an exact range, whether or not work entries are present. (Create a PR later.)
-            plt.clear_data()
-            plt.bar(plot_data.index, plot_data)
-            plt.title(self.name)
-            plt.xlabel("Date")
-            plt.ylabel("Hours")
-
-            # plt.set_time0(datetime.strftime(start, "%d/%m/%Y"), "d/m/Y")
-
-            self.plot.refresh()
-        except ThymedError:
-            self.notify(
-                "Problem with that ChargeCode...", severity="error", title="Error"
-            )
-
-    @textual.on(Button.Pressed, "#period")
-    def cycle_period(self) -> None:
-        """Change the timedelta period."""
-        stats = self.query_one(Statblock)
-        period, delta = next(PERIODS)
-        stats.period = period
-        stats.delta = delta
-        self.delta = delta
-        self.replot()
-
-    @textual.on(Button.Pressed, "#export")
-    def write_excel(self) -> None:
-        """Exports the data to an excel workbook."""
-        card = TimeCard(self.code)
-        end = datetime.today()
-        start = end - self.delta
-        df = card.general_report(start, end)
-        folder = Path(thymed.get_setting("reporting", "export_dir", Path.cwd()))
-        df.to_excel(folder / f"timecard_{self.name}.xlsx")
-        df.to_csv(folder / f"timecard_{self.name}.csv")
-        self.notify(f"Exported {self.name} to {folder}", title="Export")
+    def color(self, code_id: str) -> str:
+        """The series color assigned to a selected code."""
+        return SERIES_COLORS[self.slots[code_id]]
 
     @no_type_check
     def compose(self) -> ComposeResult:
-        self.get_codes()
-        self.codes.cursor_type = "row"
-        yield Grid(
-            self.plot,
-            self.codes,
-            # Placeholder(self.name),
-            Statblock(),
-            Container(
-                # Title("Period"), Rule(),
-                Button("Period", id="period", variant="warning"),
-                Static(),
-                Button("Export", variant="success", id="export"),
-            ),
+        default = str(thymed.get_setting("database", "default", ""))
+        if default not in self.names and self.names:
+            default = next(iter(self.names))
+        if default in self.names:
+            self.slots[default] = 0
+
+        with Horizontal(id="report_toolbar"):
+            yield Select(
+                [(label, key) for key, (label, _) in PERIODS.items()],
+                value=self.period,
+                allow_blank=False,
+                id="report_period",
+            )
+            yield Select(
+                [(label, key) for key, label in CHARTS.items()],
+                value=self.chart,
+                allow_blank=False,
+                id="report_chart",
+            )
+            yield Static(id="report_range")
+            yield Button("Export", variant="success", id="export")
+        with Horizontal(id="report_main"):
+            plot = PlotextPlot(id="report_plot")
+            plot.border_title = "Hours"
+            yield plot
+            codes = SelectionList[str](
+                *(
+                    (f"{id:>4}  {name}", id, id in self.slots)
+                    for id, name in self.names.items()
+                ),
+                id="report_codes",
+            )
+            codes.border_title = "ChargeCodes"
+            codes.border_subtitle = f"up to {len(SERIES_COLORS)}"
+            yield codes
+        stats = DataTable(id="report_stats", cursor_type="none", zebra_stripes=True)
+        stats.border_title = "Totals"
+        yield stats
+
+    def on_mount(self) -> None:
+        """Set up the totals table and draw the first report."""
+        stats = self.query_one("#report_stats", DataTable)
+        stats.add_columns(
+            "", "ChargeCode", "Total", "Hours", "Days", "Avg / Day", "Share"
         )
+        self.refresh_report()
+
+    @textual.on(Select.Changed, "#report_period")
+    def period_changed(self, event: Select.Changed) -> None:
+        """A new reporting period was picked."""
+        if event.value in PERIODS and event.value != self.period:
+            self.period = str(event.value)
+            thymed.set_setting("reporting", "period", self.period)
+            self.refresh_report()
+
+    @textual.on(Select.Changed, "#report_chart")
+    def chart_changed(self, event: Select.Changed) -> None:
+        """A new chart type was picked."""
+        if event.value in CHARTS and event.value != self.chart:
+            self.chart = str(event.value)
+            thymed.set_setting("reporting", "chart", self.chart)
+            self.refresh_report()
+
+    @textual.on(SelectionList.SelectedChanged, "#report_codes")
+    def codes_changed(self, event: SelectionList.SelectedChanged[str]) -> None:
+        """Codes were (de)selected: hand out or free their colors."""
+        chosen = set(event.selection_list.selected)
+        for id in set(self.slots) - chosen:
+            del self.slots[id]
+        for id in event.selection_list.selected:
+            if id in self.slots:
+                continue
+            free = set(range(len(SERIES_COLORS))) - set(self.slots.values())
+            if not free:
+                event.selection_list.deselect(id)
+                self.notify(
+                    f"Only {len(SERIES_COLORS)} codes can be plotted at once.",
+                    severity="warning",
+                    title="Reporting",
+                )
+                continue
+            self.slots[id] = min(free)
+        self.refresh_report()
+
+    def collect(self) -> pd.DataFrame:
+        """Daily hours for every selected code; one column per code id."""
+        start, end = self.date_range
+        return pd.DataFrame(
+            {id: daily_hours(int(id), start, end) for id in self.selected},
+            index=pd.date_range(start, end, freq="D"),
+        )
+
+    def refresh_report(self) -> None:
+        """Redraw the range caption, the graph, and the totals table."""
+        label, _ = PERIODS[self.period]
+        start, end = self.date_range
+        freq = bucket_for(self.period, self.chart, len(self.slots))
+        kind = "running" if self.chart == "cumulative" else BUCKETS[freq]
+        self.query_one("#report_range", Static).update(
+            f"[b]{start:%d %b %Y}[/b]  to  [b]{end:%d %b %Y}[/b]"
+            f"   [dim]{kind} totals[/dim]"
+        )
+        data = self.collect()
+        self.draw_plot(data, freq)
+        self.fill_stats(data, label)
+
+    def draw_plot(self, data: pd.DataFrame, freq: str) -> None:
+        """Draw the selected codes as the chosen chart type."""
+        widget = self.query_one(PlotextPlot)
+        widget.border_title = (
+            "Cumulative hours" if self.chart == "cumulative" else "Hours"
+        )
+        plt = widget.plt
+        plt.clear_data()
+        plt.clear_figure()
+        data = bucket(data, freq)
+        if self.chart == "cumulative":
+            data = data.cumsum()
+        data = data.round(2)
+        self.plotted = data
+
+        names = [self.names.get(id, id) for id in data.columns]
+        colors = [hex_to_rgb(self.color(id)) for id in data.columns]
+        series = [data[id].tolist() for id in data.columns]
+        if data.columns.empty:
+            peak = 0.0
+            plt.title("Tick a ChargeCode to plot it")
+        elif self.chart in ("line", "cumulative"):
+            peak = float(data.max().max())
+            plt.date_form("Y-m-d", "d b")
+            xs = [f"{day:%Y-%m-%d}" for day in data.index]
+            for name, color, ys in zip(names, colors, series, strict=True):
+                plt.plot(xs, ys, label=name, color=color, marker="fhd")
+        else:
+            # Bars sit at 1..n; label a handful of them with their dates.
+            positions = [float(x) for x in range(1, len(data.index) + 1)]
+            if self.chart == "stacked":
+                # The bundled stub types one color/label, but plotext takes
+                # a list of each for stacked bars.
+                plt.stacked_bar(  # type: ignore[call-arg]
+                    positions,
+                    series,
+                    color=colors,  # type: ignore[arg-type]
+                    labels=names,
+                    width=0.6,
+                )
+                peak = float(data.sum(axis=1).max())
+            else:
+                # Plotext's multiple_bar rounds few, wide groups so they
+                # blur together; offsetting each code's bars keeps clear
+                # gaps between groups.
+                width = 0.75 / len(series)
+                for k, (name, color, ys) in enumerate(
+                    zip(names, colors, series, strict=True)
+                ):
+                    offset = (k - (len(series) - 1) / 2) * width
+                    at = [x + offset for x in positions]
+                    plt.bar(at, ys, color=color, label=name, width=width)
+                peak = float(data.max().max())
+            form = "%b %Y" if freq == "MS" else "%d %b"
+            every = max(1, math.ceil(len(positions) / 8))
+            plt.xticks(
+                positions[::every],
+                [f"{day:{form}}" for day in data.index[::every]],
+            )
+        # Whole-hour ticks, about five of them.
+        step = max(1, math.ceil(peak / 5))
+        top = step * (math.floor(peak / step) + 1)
+        plt.yticks(list(range(0, top + 1, step)))
+        plt.ylim(0, top)
+        widget.refresh()
+
+    def fill_stats(self, data: pd.DataFrame, label: str) -> None:
+        """Sum up each selected code over the period."""
+        stats = self.query_one("#report_stats", DataTable)
+        # Rows get fresh keys each time: reusing a key can show a stale
+        # cached render of that row.
+        stats.clear()
+        stats.border_title = f"Totals · {label}"
+        grand = float(data.sum().sum())
+        for id in data.columns:
+            hours = data[id]
+            total = float(hours.sum())
+            worked = int((hours > 0).sum())
+            share = total / grand if grand else 0.0
+            stats.add_row(
+                Text("━━━", style=f"bold {self.color(id)}"),
+                Text(f"{id} · {self.names.get(id, id)}"),
+                Text(format_duration(total), style="bold"),
+                Text(f"{total:.2f}", justify="right"),
+                Text(str(worked), justify="right"),
+                Text(
+                    format_duration(total / worked) if worked else "–",
+                    justify="right",
+                ),
+                Text(f"{share_bar(share)} {share:>4.0%}"),
+            )
+        if len(data.columns) > 1:
+            worked = int((data.sum(axis=1) > 0).sum())
+            stats.add_row(
+                Text(""),
+                Text("All selected", style="bold"),
+                Text(format_duration(grand), style="bold"),
+                Text(f"{grand:.2f}", style="bold", justify="right"),
+                Text(str(worked), style="bold", justify="right"),
+                Text(
+                    format_duration(grand / worked) if worked else "–",
+                    style="bold",
+                    justify="right",
+                ),
+                Text(""),
+            )
+
+    @textual.on(Button.Pressed, "#export")
+    def write_excel(self) -> None:
+        """Export the selected codes to an Excel workbook and a CSV file."""
+        if not self.slots:
+            self.notify("Select a ChargeCode to export.", severity="warning")
+            return
+        start, end = self.date_range
+        entries = []
+        for id in self.selected:
+            try:
+                df = TimeCard(int(id)).general_report(
+                    datetime.combine(start, time.min), datetime.combine(end, time.max)
+                )
+            except (ThymedError, AttributeError):
+                continue
+            df.insert(0, "code", self.names.get(id, id))
+            df.insert(0, "code_id", int(id))
+            entries.append(df)
+        entries_df = (
+            pd.concat(entries, ignore_index=True) if entries else pd.DataFrame()
+        )
+        daily = self.collect().rename(columns=self.names)
+        daily.index.name = "date"
+        summary = pd.DataFrame(
+            {
+                "code": daily.columns,
+                "hours": daily.sum().round(2).values,
+                "days_worked": (daily > 0).sum().values,
+            }
+        )
+
+        folder = Path(thymed.get_setting("reporting", "export_dir", Path.cwd()))
+        stem = f"thymed_{self.period.lower()}_{end:%Y-%m-%d}"
+        with pd.ExcelWriter(folder / f"{stem}.xlsx") as writer:
+            summary.to_excel(writer, sheet_name="Summary", index=False)
+            daily.to_excel(writer, sheet_name="Daily")
+            entries_df.to_excel(writer, sheet_name="Entries", index=False)
+        entries_df.to_csv(folder / f"{stem}.csv", index=False)
+        self.notify(f"Exported {stem} to {folder}", title="Export")
 
 
 def code_names() -> dict[str, str]:
