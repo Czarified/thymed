@@ -9,10 +9,13 @@ on:
 jobs:
   release:
     name: Release
+    runs-on: ubuntu-latest
     permissions:
       id-token: write
       contents: read
-    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/thymed
     steps:
       - name: Check out the repository
         uses: actions/checkout@v7
