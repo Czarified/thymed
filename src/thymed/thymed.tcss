@@ -343,7 +343,7 @@ Journal {
     width: 14;
 }
 
-#journal_grid {
+Journal .journal-columns {
     grid-size: 6;
     grid-columns: 16 14 9 9 10 1fr;
     grid-rows: 1;
@@ -351,7 +351,29 @@ Journal {
     height: auto;
 }
 
-#journal_grid .journal-header {
+#journal_header {
+    margin-bottom: 1;
+}
+
+#journal_rows {
+    height: 1fr;
+}
+
+#journal_footer {
+    border-top: solid $primary-darken-2;
+}
+
+#journal_footer .journal-total-label {
+    text-align: right;
+    text-style: bold;
+    color: springgreen;
+}
+
+#journal_footer #journal_total {
+    text-style: bold;
+}
+
+#journal_header .journal-header {
     background: $boost;
     color: springgreen;
     text-style: bold underline;
@@ -363,7 +385,7 @@ Journal {
     padding: 0 1;
 }
 
-#journal_grid .journal-dur {
+Journal .journal-dur {
     color: $text;
     text-align: right;
     padding: 0 1;
@@ -375,10 +397,39 @@ Journal {
 }
 
 #journal_controls {
-    height: auto;
-    margin: 1 0;
+    height: 1;
+    margin: 1 0 0 0;
 }
 
 #journal_controls Button {
     margin-right: 2;
+}
+
+JournalSummary {
+    align: center middle;
+}
+
+#journal_summary_dialog {
+    width: 80%;
+    max-width: 90;
+    height: auto;
+    max-height: 80%;
+    padding: 0 1;
+    border: thick $background 50%;
+    background: $surface;
+}
+
+#journal_summary_title {
+    color: mediumspringgreen;
+    text-style: bold;
+    margin: 1 0;
+}
+
+#journal_summary_table {
+    height: auto;
+    max-height: 30;
+}
+
+#journal_summary_close {
+    margin: 1 0;
 }
