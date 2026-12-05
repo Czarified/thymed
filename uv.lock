@@ -388,7 +388,7 @@ wheels = [
 
 [[package]]
 name = "thymed"
-version = "0.9.0"
+version = "0.11.4"
 source = { editable = "." }
 dependencies = [
     { name = "click" },

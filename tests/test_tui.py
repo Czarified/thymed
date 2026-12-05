@@ -474,6 +474,123 @@ async def test_journal_date_buttons(tui_isolated_env):
         await pilot.pause()
 
 
+@pytest.mark.asyncio
+async def test_journal_add_row_and_totals(tui_isolated_env):
+    """Add Row extends the grid; the total skips rows without a Code."""
+    from textual.widgets import Select, Static
+
+    from thymed.tui import JOURNAL_ROWS
+
+    _journal_codes()
+    app = ThymedApp()
+    async with app.run_test(size=(140, 50)) as pilot:
+        journal = await _launch_journal(app, pilot)
+
+        def total():
+            return str(journal.query_one("#journal_total", Static).content)
+
+        assert total() == "0.00 h"
+        await pilot.click("#journal_add")
+        await pilot.pause()
+        assert journal.rows == JOURNAL_ROWS + 1
+        last = JOURNAL_ROWS
+        assert app.focused is journal.query_one(f"#journal_code_{last}", Select)
+
+        journal.query_one("#journal_in_0", Input).value = "0800"
+        journal.query_one("#journal_code_0", Select).value = "101"
+        journal.query_one("#journal_out_0", Input).value = "1000"
+        # Row 2 is a break: no Code, so it doesn't count.
+        journal.query_one("#journal_out_1", Input).value = "1030"
+        journal.query_one("#journal_code_2", Select).value = "202"
+        journal.query_one("#journal_out_2", Input).value = "1200"
+        await pilot.pause()
+        assert total() == "3.50 h"
+
+        # The new row chains and counts like the others.
+        for row in range(3, last):
+            journal.query_one(f"#journal_out_{row}", Input).value = "1200"
+        journal.query_one(f"#journal_code_{last}", Select).value = "101"
+        journal.query_one(f"#journal_out_{last}", Input).value = "1300"
+        await pilot.pause()
+        assert str(journal.query_one(f"#journal_in_{last}", Static).content) == "12:00"
+        assert total() == "4.50 h"
+        assert journal.code_totals() == {"101": 3.0, "202": 1.5}
+        entries = journal.collect_entries()
+        assert [code for code, _, _ in entries] == ["101", "202", "101"]
+
+        # Clearing a Code drops its hours from the total.
+        journal.query_one("#journal_code_2", Select).clear()
+        await pilot.pause()
+        assert total() == "3.00 h"
+
+
+@pytest.mark.asyncio
+async def test_journal_code_dropdown(tui_isolated_env):
+    """The dropdown lists Code and Name; the picked cell shows just the Code."""
+    from textual.widgets import Select
+    from textual.widgets._select import SelectCurrent, SelectOverlay
+
+    _journal_codes()
+    app = ThymedApp()
+    async with app.run_test(size=(140, 50)) as pilot:
+        journal = await _launch_journal(app, pilot)
+        select = journal.query_one("#journal_code_0", Select)
+        overlay = select.query_one(SelectOverlay)
+        prompts = [str(overlay.get_option_at_index(i).prompt) for i in (1, 2)]
+        assert prompts == ["101 - Alpha", "202 - Beta"]
+
+        select.value = "202"
+        await pilot.pause()
+        assert str(select.query_one(SelectCurrent).label) == "202"
+        select.clear()
+        await pilot.pause()
+        assert select.query_one(SelectCurrent).label is Select.NULL
+
+
+@pytest.mark.asyncio
+async def test_journal_summary_modal(tui_isolated_env):
+    """Summary ranks each Code's hours, largest first, with a total."""
+    from textual.widgets import DataTable, Select
+
+    from thymed.tui import JournalSummary
+
+    _journal_codes()
+    app = ThymedApp()
+    async with app.run_test(size=(140, 50)) as pilot:
+        journal = await _launch_journal(app, pilot)
+        journal.query_one("#journal_in_0", Input).value = "0800"
+        journal.query_one("#journal_code_0", Select).value = "101"
+        journal.query_one("#journal_out_0", Input).value = "0900"
+        journal.query_one("#journal_code_1", Select).value = "202"
+        journal.query_one("#journal_out_1", Input).value = "1100"
+        await pilot.pause()
+
+        await pilot.click("#journal_summary")
+        await pilot.pause()
+        assert isinstance(app.screen, JournalSummary)
+        table = app.screen.query_one(DataTable)
+        rows = [table.get_row_at(i) for i in range(table.row_count)]
+        assert [row[0] for row in rows] == ["202", "101", ""]
+        assert rows[0][1] == "Beta"
+        assert str(rows[0][2]) == "2.00"
+        assert str(rows[-1][2]) == "3.00"
+        assert str(rows[0][4]).endswith("67%")
+
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(app.screen, JournalSummary)
+
+        # An empty journal still opens, and Close dismisses it.
+        journal.clear_rows()
+        await pilot.pause()
+        journal.show_summary()
+        await pilot.pause()
+        assert app.screen.query_one(DataTable).row_count == 2
+        await pilot.click("#journal_summary_close")
+        await pilot.pause()
+        assert not isinstance(app.screen, JournalSummary)
+
+
 def _report_codes():
     """Two ChargeCodes with closed punches on known days, plus an empty one."""
     today = datetime.combine(date.today(), datetime.min.time())

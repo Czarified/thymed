@@ -22,7 +22,13 @@ from rich.table import Table
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Container, Grid, Horizontal, ScrollableContainer
+from textual.containers import (
+    Container,
+    Grid,
+    Horizontal,
+    ScrollableContainer,
+    VerticalScroll,
+)
 from textual.css.query import NoMatches
 from textual.reactive import reactive
 from textual.screen import ModalScreen
@@ -41,6 +47,7 @@ from textual.widgets import (
     SelectionList,
     Static,
 )
+from textual.widgets._select import SelectCurrent
 
 # from textual_datepicker import DateSelect
 from textual_plotext import PlotextPlot
@@ -971,14 +978,32 @@ def parse_date(text: str) -> date:
     raise ValueError(f"Invalid date {text!r}. Use YYYY-MM-DD.")
 
 
-class Journal(ScrollableContainer):
+class CodeSelect(Select[str]):
+    """A narrow Select whose dropdown lists each Code with its Name.
+
+    The dropdown is a screen overlay, so it can be wider than the
+    column; once picked, the control itself shows only the Code.
+    """
+
+    def _watch_value(self, value: Any) -> None:
+        super()._watch_value(value)
+        if value == Select.NULL:
+            return
+        try:
+            self.query_one(SelectCurrent).update(str(value))
+        except NoMatches:  # pragma: no cover - set before mounting
+            pass
+
+
+class Journal(Container):
     """Log multiple ChargeCodes within a single day.
 
     Pick the date at the top and enter the start of your day in the first
     In field. On each row, pick a Code and enter the time you stopped
     working on it; the next row starts when the row above ends. A row
     with an Out time but no Code is a break and isn't logged. Times are
-    HHMM or HH:MM. Hit Submit to write every completed row.
+    HHMM or HH:MM. Add Row adds another row at the bottom, and Summary
+    totals the hours for each Code. Hit Submit to write every completed row.
     """
 
     # Info is just a formatted version of the docstring.
@@ -991,6 +1016,40 @@ class Journal(ScrollableContainer):
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.names = code_names()
+        self.rows = JOURNAL_ROWS
+
+    def row_widgets(self, row: int) -> list[Widget]:
+        """Build the widgets for one row of the grid, in column order."""
+        options = [(f"{id} - {name}", id) for id, name in self.names.items()]
+        if row == 0:
+            start: Widget = Input(
+                placeholder="HHMM",
+                restrict=TIME_RESTRICT,
+                max_length=5,
+                id="journal_in_0",
+                compact=True,
+            )
+        else:
+            start = Static("--:--", id=f"journal_in_{row}", classes="journal-in")
+        return [
+            CodeSelect(options, prompt="--", id=f"journal_code_{row}", compact=True),
+            Input(
+                placeholder="tag",
+                max_length=16,
+                id=f"journal_tag_{row}",
+                compact=True,
+            ),
+            start,
+            Input(
+                placeholder="HHMM",
+                restrict=TIME_RESTRICT,
+                max_length=5,
+                id=f"journal_out_{row}",
+                compact=True,
+            ),
+            Static("", id=f"journal_dur_{row}", classes="journal-dur"),
+            Static("", id=f"journal_name_{row}", classes="journal-name"),
+        ]
 
     @no_type_check
     def compose(self) -> ComposeResult:
@@ -1009,44 +1068,38 @@ class Journal(ScrollableContainer):
             Button("Today", id="journal_today", compact=True),
             id="journal_datebar",
         )
-        options = [(id, id) for id in self.names]
-        with Grid(id="journal_grid"):
+        with Grid(id="journal_header", classes="journal-columns"):
             for title in JOURNAL_COLUMNS:
                 yield Static(title, classes="journal-header")
-            for row in range(JOURNAL_ROWS):
-                yield Select(
-                    options, prompt="--", id=f"journal_code_{row}", compact=True
-                )
-                yield Input(
-                    placeholder="tag",
-                    max_length=16,
-                    id=f"journal_tag_{row}",
-                    compact=True,
-                )
-                if row == 0:
-                    yield Input(
-                        placeholder="HHMM",
-                        restrict=TIME_RESTRICT,
-                        max_length=5,
-                        id="journal_in_0",
-                        compact=True,
-                    )
-                else:
-                    yield Static("--:--", id=f"journal_in_{row}", classes="journal-in")
-                yield Input(
-                    placeholder="HHMM",
-                    restrict=TIME_RESTRICT,
-                    max_length=5,
-                    id=f"journal_out_{row}",
-                    compact=True,
-                )
-                yield Static("", id=f"journal_dur_{row}", classes="journal-dur")
-                yield Static("", id=f"journal_name_{row}", classes="journal-name")
+        with VerticalScroll(id="journal_rows"):
+            with Grid(id="journal_grid", classes="journal-columns"):
+                for row in range(JOURNAL_ROWS):
+                    yield from self.row_widgets(row)
+        with Grid(id="journal_footer", classes="journal-columns"):
+            yield Static()
+            yield Static()
+            yield Static()
+            yield Static("Total", classes="journal-total-label")
+            yield Static("0.00 h", id="journal_total", classes="journal-dur")
+            yield Static()
         yield Horizontal(
-            Button("Submit", variant="success", id="journal_submit"),
-            Button("Clear", variant="warning", id="journal_clear"),
+            Button("Add Row", variant="primary", id="journal_add", compact=True),
+            Button("Summary", variant="primary", id="journal_summary", compact=True),
+            Button("Submit", variant="success", id="journal_submit", compact=True),
+            Button("Clear", variant="warning", id="journal_clear", compact=True),
             id="journal_controls",
         )
+
+    async def add_row(self) -> None:
+        """Add an empty row at the bottom of the grid and focus its Code."""
+        row = self.rows
+        widgets = self.row_widgets(row)
+        await self.query_one("#journal_grid", Grid).mount_all(widgets)
+        self.rows += 1
+        self.update_times()
+        scroll = self.query_one("#journal_rows", VerticalScroll)
+        scroll.scroll_end(animate=False)
+        widgets[0].focus()
 
     @staticmethod
     def display_time(text: str) -> str:
@@ -1072,10 +1125,41 @@ class Journal(ScrollableContainer):
             return "??"
         return f"{minutes / 60:.2f} h"
 
+    @staticmethod
+    def span_hours(start_text: str, end_text: str) -> float | None:
+        """Hours between In and Out, or ``None`` if either is blank or invalid."""
+        try:
+            start = parse_time(start_text)
+            end = parse_time(end_text)
+        except ValueError:
+            return None
+        if start is None or end is None:
+            return None
+        minutes = (end.hour * 60 + end.minute) - (start.hour * 60 + start.minute)
+        return minutes / 60 if minutes > 0 else None
+
+    def code_totals(self) -> dict[str, float]:
+        """Sum the valid hours of each Code; rows without a Code are skipped."""
+        totals: dict[str, float] = {}
+        start = self.query_one("#journal_in_0", Input).value
+        for row in range(self.rows):
+            end = self.query_one(f"#journal_out_{row}", Input).value
+            code = self.query_one(f"#journal_code_{row}", Select).value
+            hours = self.span_hours(start, end)
+            if code is not Select.NULL and hours is not None:
+                totals[str(code)] = totals.get(str(code), 0.0) + hours
+            start = end
+        return totals
+
+    def update_total(self) -> None:
+        """Refresh the grand total under the Duration column."""
+        total = sum(self.code_totals().values())
+        self.query_one("#journal_total", Static).update(f"{total:.2f} h")
+
     def update_times(self) -> None:
         """Chain each row's In from the Out above, and refresh the durations."""
         start = self.query_one("#journal_in_0", Input).value
-        for row in range(JOURNAL_ROWS):
+        for row in range(self.rows):
             end = self.query_one(f"#journal_out_{row}", Input).value
             if row > 0:
                 self.query_one(f"#journal_in_{row}", Static).update(
@@ -1085,6 +1169,7 @@ class Journal(ScrollableContainer):
                 self.display_duration(start, end)
             )
             start = end
+        self.update_total()
 
     def on_input_changed(self, event: Input.Changed) -> None:
         """Keep the chained In times and durations in sync."""
@@ -1102,6 +1187,7 @@ class Journal(ScrollableContainer):
         row = select_id.rsplit("_", 1)[1]
         name = "" if event.value is Select.NULL else self.names.get(event.value, "")
         self.query_one(f"#journal_name_{row}", Static).update(name)
+        self.update_total()
 
     def shift_date(self, days: int | None) -> None:
         """Move the selected date by ``days``, or back to today if ``None``."""
@@ -1132,7 +1218,7 @@ class Journal(ScrollableContainer):
             raise ValueError(f"Row 1 In: {exc}") from exc
 
         entries = []
-        for row in range(JOURNAL_ROWS):
+        for row in range(self.rows):
             label = f"Row {row + 1}"
             code = self.query_one(f"#journal_code_{row}", Select).value
             try:
@@ -1212,7 +1298,11 @@ class Journal(ScrollableContainer):
             if field.id != "journal_date":
                 field.value = ""
 
-    def on_button_pressed(self, event: Button.Pressed) -> None:
+    def show_summary(self) -> None:
+        """Open the per-Code totals in a modal."""
+        self.app.push_screen(JournalSummary(self.code_totals(), self.names))
+
+    async def on_button_pressed(self, event: Button.Pressed) -> None:
         """Handle the date and form buttons."""
         actions = {
             "journal_prev": lambda: self.shift_date(-1),
@@ -1220,10 +1310,67 @@ class Journal(ScrollableContainer):
             "journal_today": lambda: self.shift_date(None),
             "journal_submit": self.submit,
             "journal_clear": self.clear_rows,
+            "journal_summary": self.show_summary,
         }
-        if event.button.id in actions:
+        if event.button.id == "journal_add":
+            event.stop()
+            await self.add_row()
+        elif event.button.id in actions:
             event.stop()
             actions[event.button.id]()
+
+
+class JournalSummary(ModalScreen):
+    """The Journal's hours for each Code, largest first."""
+
+    BINDINGS = [("escape", "dismiss", "Close")]
+
+    def __init__(self, totals: dict[str, float], names: dict[str, str]) -> None:
+        super().__init__()
+        self.totals = totals
+        self.names = names
+
+    @no_type_check
+    def compose(self) -> ComposeResult:
+        with Container(id="journal_summary_dialog"):
+            yield Title("Journal Summary", id="journal_summary_title")
+            yield DataTable(
+                id="journal_summary_table", cursor_type="none", zebra_stripes=True
+            )
+            yield Button(
+                "Close", variant="primary", id="journal_summary_close", compact=True
+            )
+
+    def on_mount(self) -> None:
+        """Fill the table, ranked by hours."""
+        table = self.query_one("#journal_summary_table", DataTable)
+        table.add_columns("Code", "Name", "Hours", "Time", "Share")
+        grand = sum(self.totals.values())
+        ranked = sorted(self.totals.items(), key=lambda kv: (-kv[1], kv[0]))
+        for code, hours in ranked:
+            share = hours / grand if grand else 0.0
+            table.add_row(
+                code,
+                self.names.get(code, ""),
+                Text(f"{hours:.2f}", justify="right"),
+                Text(format_duration(hours), justify="right"),
+                Text(f"{share_bar(share)} {share:>4.0%}"),
+            )
+        if not ranked:
+            table.add_row("", Text("No coded rows yet", style="italic"), "", "", "")
+        table.add_row(
+            "",
+            Text("Total", style="bold"),
+            Text(f"{grand:.2f}", style="bold", justify="right"),
+            Text(format_duration(grand), style="bold", justify="right"),
+            "",
+        )
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        """Close the summary."""
+        if event.button.id == "journal_summary_close":
+            event.stop()
+            self.dismiss()
 
 
 class Body(Container):
