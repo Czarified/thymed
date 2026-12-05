@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from datetime import date, datetime, time, timedelta
 from importlib.metadata import version
 from pathlib import Path
@@ -32,6 +33,7 @@ from textual.containers import (
 from textual.css.query import NoMatches
 from textual.reactive import reactive
 from textual.screen import ModalScreen
+from textual.timer import Timer
 from textual.widget import Widget
 
 # from textual.widgets import Placeholder
@@ -54,6 +56,8 @@ from textual_plotext import PlotextPlot
 
 import thymed
 from thymed import ThymedError, TimeCard
+from thymed import journal as pages
+from thymed.journal import parse_date, parse_time
 
 
 # from pathlib import Path
@@ -179,7 +183,6 @@ class Sidebar(Container):
             Button("Punch Screen", classes="option punch", variant="success"),
             Button("ChargeCode Manager", classes="option charge", variant="success"),
             Button("Reporting", classes="option report", variant="success"),
-            Button("Entry From", classes="option entry", variant="success"),
             Button("Journal", classes="option journal", variant="success"),
             Button("Settings", classes="option settings", variant="success"),
         )
@@ -667,6 +670,11 @@ class Settings(ScrollableContainer):
             Input(value=str(thymed._CHARGES), id="setting_charges"),
             Button("Apply", variant="primary", id="apply_charges"),
         )
+        yield SettingRow(
+            Static("Journal file:", classes="setting-label"),
+            Input(value=str(thymed._JOURNAL), id="setting_journal"),
+            Button("Apply", variant="primary", id="apply_journal"),
+        )
 
         yield Title("Defaults", classes="setting-title")
         yield SettingRow(
@@ -732,6 +740,17 @@ class Settings(ScrollableContainer):
             select.value = default
         self.notify(f"ChargeCode file set to {new}", title="Settings")
 
+    def apply_journal_file(self) -> None:
+        """Switch the file Journal pages are saved to."""
+        field = self.query_one("#setting_journal", Input)
+        try:
+            new = thymed.set_journal_file(field.value)
+        except (ThymedError, OSError) as exc:
+            self.notify(str(exc), title="Settings", severity="error")
+            return
+        field.value = str(new)
+        self.notify(f"Journal file set to {new}", title="Settings")
+
     def apply_export_dir(self) -> None:
         """Set the folder reports are exported to."""
         field = self.query_one("#setting_export", Input)
@@ -756,6 +775,7 @@ class Settings(ScrollableContainer):
         actions = {
             "apply_data": self.apply_data_file,
             "apply_charges": self.apply_charges_file,
+            "apply_journal": self.apply_journal_file,
             "apply_export": self.apply_export_dir,
         }
         if event.button.id in actions:
@@ -767,6 +787,7 @@ class Settings(ScrollableContainer):
         actions = {
             "setting_data": self.apply_data_file,
             "setting_charges": self.apply_charges_file,
+            "setting_journal": self.apply_journal_file,
             "setting_export": self.apply_export_dir,
         }
         if event.input.id in actions:
@@ -808,174 +829,11 @@ class UnderConstruction(Container):
         yield Title("🛠 WIP 🛠")
 
 
-class EntryForm(Container):
-    """Timesheet Entry form.
-
-    The Entry Form offers another option for chargecode
-    data entry. Instead of punching in and out of a code,
-    sometimes it may be necessary or convenient to enter
-    information directly. With this form, you can define
-    in- and out- date and times for a specific ChargeCode.
-    """
-
-    # Info is just a formatted version of the docstring.
-    info = (
-        __doc__.split("\n")[0]
-        + "\n"
-        + " ".join([line.strip() for line in __doc__.split("\n")[1:]])
-    )
-
-    def get_data(self) -> list:
-        """Function to retrieve Thymed data."""
-        with open(thymed._CHARGES) as f:
-            try:
-                codes = json.load(f, object_hook=thymed.object_decoder)
-
-                # Sort the codes dictionary by key (code id)
-                sorted_codes = sorted(codes.items(), key=lambda kv: int(kv[0]))
-                codes = [x[1] for x in sorted_codes]
-            except json.JSONDecodeError:  # pragma: no cover
-                self.notify("Got JSON Error", severity="error")
-                # If the file is completely blank, we will get an error
-                codes = [("No Codes Found", 0)]
-
-        out = []
-        for code in codes:
-            out.append((code.name, str(code.id)))
-
-        return out
-
-    @no_type_check
-    def compose(self) -> ComposeResult:
-        yield Grid(
-            Title("Time Entry Form", id="question"),
-            Static("ChargeCode: ", classes="right"),
-            Select(options=self.get_data(), id="entry_id"),
-            Static("Date: ", classes="right"),
-            Input(placeholder="YYYYMMDD ex. 17760704", id="entry_date"),
-            Static("Time In: ", classes="right"),
-            Input(placeholder="HHMM ex. 0815", id="entry_in"),
-            Static("Time Out: ", classes="right"),
-            Input(placeholder="HHMM ex. 1730", id="entry_out"),
-            Button("Submit", variant="success", id="submit"),
-            id="form",
-        )
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        """Handle the submit button press."""
-        if event.button.id != "submit":
-            return
-
-        try:
-            entry_id = self.query_one("#entry_id").value
-            if entry_id is None:
-                self.notify(
-                    "Please select a ChargeCode.", title="Error", severity="error"
-                )
-                return
-
-            entry_date_str = str(self.query_one("#entry_date").value)
-            entry_date = datetime.strptime(entry_date_str, "%Y%m%d")
-
-            entry_in_str = str(self.query_one("#entry_in").value)
-            entry_in_time = datetime.strptime(entry_in_str, "%H%M").time()
-
-            entry_out_str = str(self.query_one("#entry_out").value)
-            entry_out_time = datetime.strptime(entry_out_str, "%H%M").time()
-
-            start_dt = datetime.combine(entry_date.date(), entry_in_time)
-            end_dt = datetime.combine(entry_date.date(), entry_out_time)
-
-            if end_dt <= start_dt:
-                self.notify(
-                    "Out time must be after In time.", title="Error", severity="error"
-                )
-                return
-
-            code = thymed.get_code(int(entry_id))
-            if code:
-                code.times.append((start_dt, end_dt))
-                code.write_json()
-                self.notify(
-                    f"Entered information for {code.name}:\n"
-                    f"Date={entry_date.date()}\n"
-                    f"Time_In={entry_in_time}\n"
-                    f"Time_Out={entry_out_time}",
-                    title="Time Entry Success",
-                    severity="information",
-                )
-                # Clear inputs after success
-                self.query_one("#entry_date").value = ""
-                self.query_one("#entry_in").value = ""
-                self.query_one("#entry_out").value = ""
-            else:
-                self.notify(
-                    f"Cannot find the charge code with id: {entry_id}",
-                    title="Error",
-                    severity="error",
-                )
-
-        except ValueError:
-            self.notify(
-                "Invalid Date or Time format. Please use YYYYMMDD and HHMM.",
-                title="Input Error",
-                severity="error",
-            )
-        except Exception as e:
-            self.notify(
-                f"An unexpected error occurred: {e}", title="Error", severity="error"
-            )
-
-
 JOURNAL_ROWS = 10
 JOURNAL_COLUMNS = ("Code", "Tag", "In", "Out", "Duration", "Name")
-DATE_FORMATS = ("%Y-%m-%d", "%Y%m%d")
-TIME_FORMATS = ("%H%M", "%H:%M")
 TIME_RESTRICT = r"[0-9:]*"
-
-
-def parse_time(text: str) -> time | None:
-    """Parse ``HHMM`` or ``HH:MM`` into a time.
-
-    Args:
-        text: The time as typed by the user.
-
-    Returns:
-        The parsed time, or ``None`` if the text is blank.
-
-    Raises:
-        ValueError: If the text isn't blank and isn't a valid time.
-    """
-    text = text.strip()
-    if not text:
-        return None
-    for fmt in TIME_FORMATS:
-        try:
-            return datetime.strptime(text, fmt).time()
-        except ValueError:
-            continue
-    raise ValueError(f"Invalid time {text!r}. Use HHMM or HH:MM.")
-
-
-def parse_date(text: str) -> date:
-    """Parse ``YYYY-MM-DD`` or ``YYYYMMDD`` into a date.
-
-    Args:
-        text: The date as typed by the user.
-
-    Returns:
-        The parsed date.
-
-    Raises:
-        ValueError: If the text isn't a valid date.
-    """
-    text = text.strip()
-    for fmt in DATE_FORMATS:
-        try:
-            return datetime.strptime(text, fmt).date()
-        except ValueError:
-            continue
-    raise ValueError(f"Invalid date {text!r}. Use YYYY-MM-DD.")
+FULL_DATE = re.compile(r"\d{4}-\d{2}-\d{2}|\d{8}")
+SAVE_DELAY = 0.5
 
 
 class CodeSelect(Select[str]):
@@ -1002,8 +860,11 @@ class Journal(Container):
     In field. On each row, pick a Code and enter the time you stopped
     working on it; the next row starts when the row above ends. A row
     with an Out time but no Code is a break and isn't logged. Times are
-    HHMM or HH:MM. Add Row adds another row at the bottom, and Summary
-    totals the hours for each Code. Hit Submit to write every completed row.
+    HHMM or HH:MM. Pages save as you type and come back with their date;
+    a day without a saved page is built from the punches already logged.
+    Submit writes new and edited rows without duplicating earlier ones.
+    Rebuild appears when punches were logged elsewhere after the page was
+    saved.
     """
 
     # Info is just a formatted version of the docstring.
@@ -1017,10 +878,24 @@ class Journal(Container):
         super().__init__(*args, **kwargs)
         self.names = code_names()
         self.rows = JOURNAL_ROWS
+        # The database punch each row mirrors, if any.
+        self.origins: list[pages.Origin | None] = [None] * JOURNAL_ROWS
+        # Rows whose dropdown has an extra option for a deleted Code.
+        self.placeholders: set[int] = set()
+        # The day on screen, and the page as last loaded or saved.
+        self.day: date | None = None
+        self.snapshot: dict[str, Any] | None = None
+        self.pending: pages.JournalPage | None = None
+        self.save_timer: Timer | None = None
+        # A day with overlapping punches can't be edited as a chain.
+        self.locked = False
+
+    def code_options(self) -> list[tuple[str, str]]:
+        """Dropdown options for every known Code."""
+        return [(f"{id} - {name}", id) for id, name in self.names.items()]
 
     def row_widgets(self, row: int) -> list[Widget]:
         """Build the widgets for one row of the grid, in column order."""
-        options = [(f"{id} - {name}", id) for id, name in self.names.items()]
         if row == 0:
             start: Widget = Input(
                 placeholder="HHMM",
@@ -1032,7 +907,12 @@ class Journal(Container):
         else:
             start = Static("--:--", id=f"journal_in_{row}", classes="journal-in")
         return [
-            CodeSelect(options, prompt="--", id=f"journal_code_{row}", compact=True),
+            CodeSelect(
+                self.code_options(),
+                prompt="--",
+                id=f"journal_code_{row}",
+                compact=True,
+            ),
             Input(
                 placeholder="tag",
                 max_length=16,
@@ -1087,19 +967,175 @@ class Journal(Container):
             Button("Summary", variant="primary", id="journal_summary", compact=True),
             Button("Submit", variant="success", id="journal_submit", compact=True),
             Button("Clear", variant="warning", id="journal_clear", compact=True),
+            Button("Rebuild", variant="error", id="journal_rebuild", compact=True),
             id="journal_controls",
         )
 
-    async def add_row(self) -> None:
-        """Add an empty row at the bottom of the grid and focus its Code."""
+    async def on_mount(self) -> None:
+        """Open today's page."""
+        self.query_one("#journal_rebuild", Button).display = False
+        await self.load_for(date.today())
+
+    def on_unmount(self) -> None:
+        """Don't lose edits made in the last moment before leaving."""
+        self.flush()
+
+    async def add_row(self, focus: bool = True) -> None:
+        """Add an empty row at the bottom of the grid.
+
+        Args:
+            focus: Scroll to the new row and focus its Code.
+        """
         row = self.rows
         widgets = self.row_widgets(row)
         await self.query_one("#journal_grid", Grid).mount_all(widgets)
         self.rows += 1
+        self.origins.append(None)
         self.update_times()
-        scroll = self.query_one("#journal_rows", VerticalScroll)
-        scroll.scroll_end(animate=False)
-        widgets[0].focus()
+        if focus:
+            scroll = self.query_one("#journal_rows", VerticalScroll)
+            scroll.scroll_end(animate=False)
+            widgets[0].focus()
+
+    # Pages
+
+    def page_from_grid(self, day: date) -> pages.JournalPage:
+        """Read the grid into a page."""
+        rows = []
+        for row in range(self.rows):
+            code = self.query_one(f"#journal_code_{row}", Select).value
+            rows.append(
+                pages.JournalRow(
+                    code=None if code is Select.NULL else str(code),
+                    tag=self.query_one(f"#journal_tag_{row}", Input).value,
+                    out=self.query_one(f"#journal_out_{row}", Input).value,
+                    origin=self.origins[row],
+                )
+            )
+        start = self.query_one("#journal_in_0", Input).value
+        return pages.JournalPage(day, start, rows)
+
+    async def apply_page(self, page: pages.JournalPage) -> None:
+        """Show a page in the grid, adding rows if it needs more."""
+        while self.rows < len(page.rows):
+            await self.add_row(focus=False)
+        self.query_one("#journal_in_0", Input).value = page.start
+        for row in range(self.rows):
+            data = page.rows[row] if row < len(page.rows) else pages.JournalRow()
+            select = self.query_one(f"#journal_code_{row}", Select)
+            if data.code is not None and data.code not in self.names:
+                # Keep rows for deleted Codes visible instead of failing.
+                options = self.code_options()
+                options.append((f"{data.code} - (deleted)", data.code))
+                select.set_options(options)
+                self.placeholders.add(row)
+            elif row in self.placeholders:
+                select.set_options(self.code_options())
+                self.placeholders.discard(row)
+            if data.code is None:
+                select.clear()
+            else:
+                select.value = data.code
+            self.query_one(f"#journal_tag_{row}", Input).value = data.tag
+            self.query_one(f"#journal_out_{row}", Input).value = data.out
+            self.origins[row] = data.origin
+        self.update_times()
+
+    async def load_for(self, day: date) -> None:
+        """Show the page for ``day``.
+
+        A saved page wins. Without one, the page is built from the
+        day's punches, unless they overlap.
+        """
+        self.flush()
+        self.day = day
+        self.locked = False
+        punches = pages.day_punches(day)
+        warnings: list[str] = []
+        try:
+            page = pages.load_page(day)
+        except ThymedError as exc:
+            self.notify(str(exc), title="Journal", severity="error")
+            page = None
+
+        if page is None:
+            result = pages.build_page(day, punches, self.names)
+            warnings = result.warnings
+            if result.page is None:
+                self.locked = True
+                page = pages.JournalPage(day)
+                self.app.push_screen(
+                    JournalConflicts(day, punches, result.overlaps, self.names)
+                )
+            else:
+                page = result.page
+        else:
+            deleted = {
+                row.code
+                for row in page.rows
+                if row.code is not None and row.code not in self.names
+            }
+            warnings = [
+                f"Code {code} is no longer in the database." for code in sorted(deleted)
+            ]
+
+        await self.apply_page(page)
+        self.snapshot = page.to_dict()
+        self.query_one("#journal_submit", Button).disabled = self.locked
+        self.refresh_rebuild(page, punches, announce=True)
+        if warnings:
+            self.notify("\n".join(warnings), title="Journal", severity="warning")
+
+    def refresh_rebuild(
+        self,
+        page: pages.JournalPage,
+        punches: list[pages.Punch],
+        announce: bool = False,
+    ) -> None:
+        """Offer Rebuild if the day has punches this page doesn't show."""
+        extra = [] if self.locked else pages.unaccounted(page, punches)
+        self.query_one("#journal_rebuild", Button).display = bool(extra)
+        if extra and announce:
+            self.notify(
+                f"{len(extra)} punch(es) on {page.day} aren't on this page. "
+                "Rebuild to show them.",
+                title="Journal",
+                severity="warning",
+            )
+
+    def schedule_save(self) -> None:
+        """Save the grid shortly, once typing pauses."""
+        if self.day is None or self.locked:
+            return
+        self.pending = self.page_from_grid(self.day)
+        if self.save_timer is not None:
+            self.save_timer.stop()
+        self.save_timer = self.set_timer(SAVE_DELAY, self.flush)
+
+    def discard_pending(self) -> None:
+        """Forget any save that hasn't happened yet."""
+        if self.save_timer is not None:
+            self.save_timer.stop()
+            self.save_timer = None
+        self.pending = None
+
+    def flush(self) -> None:
+        """Write the pending page now, if it changed."""
+        page = self.pending
+        self.discard_pending()
+        if page is None:
+            return
+        data = page.to_dict()
+        if data == self.snapshot:
+            return
+        try:
+            pages.save_page(page)
+        except (ThymedError, OSError) as exc:
+            self.notify(f"Couldn't save: {exc}", title="Journal", severity="error")
+            return
+        self.snapshot = data
+
+    # Times
 
     @staticmethod
     def display_time(text: str) -> str:
@@ -1171,12 +1207,29 @@ class Journal(Container):
             start = end
         self.update_total()
 
-    def on_input_changed(self, event: Input.Changed) -> None:
-        """Keep the chained In times and durations in sync."""
+    # Events
+
+    async def on_input_changed(self, event: Input.Changed) -> None:
+        """Keep times in sync, save edits, and follow the date."""
         input_id = event.input.id or ""
-        if input_id == "journal_in_0" or input_id.startswith("journal_out_"):
+        if input_id == "journal_date":
+            event.stop()
+            # Only act on a whole date, not on each keystroke of one.
+            if not FULL_DATE.fullmatch(event.value.strip()):
+                return
+            try:
+                day = parse_date(event.value)
+            except ValueError:
+                return
+            if day != self.day:
+                await self.load_for(day)
+        elif input_id == "journal_in_0" or input_id.startswith("journal_out_"):
             event.stop()
             self.update_times()
+            self.schedule_save()
+        elif input_id.startswith("journal_tag_"):
+            event.stop()
+            self.schedule_save()
 
     def on_select_changed(self, event: Select.Changed) -> None:
         """Look up the Name for the selected Code."""
@@ -1185,9 +1238,13 @@ class Journal(Container):
             return
         event.stop()
         row = select_id.rsplit("_", 1)[1]
-        name = "" if event.value is Select.NULL else self.names.get(event.value, "")
+        if event.value is Select.NULL:
+            name = ""
+        else:
+            name = self.names.get(str(event.value), "(deleted)")
         self.query_one(f"#journal_name_{row}", Static).update(name)
         self.update_total()
+        self.schedule_save()
 
     def shift_date(self, days: int | None) -> None:
         """Move the selected date by ``days``, or back to today if ``None``."""
@@ -1202,56 +1259,50 @@ class Journal(Container):
             return
         field.value = (current + timedelta(days=days)).isoformat()
 
+    # Actions
+
     def collect_entries(self) -> list[tuple[str, datetime, datetime]]:
-        """Read the grid and collect the rows to log.
+        """Read the grid and collect the closed rows to log.
 
         Returns:
             ``(code_id, start, end)`` for every row with a Code.
 
         Raises:
             ValueError: With a user-facing message if any row is invalid.
+
+        # noqa: DAR402 ValueError
         """
         day = parse_date(self.query_one("#journal_date", Input).value)
-        try:
-            start = parse_time(self.query_one("#journal_in_0", Input).value)
-        except ValueError as exc:
-            raise ValueError(f"Row 1 In: {exc}") from exc
-
-        entries = []
-        for row in range(self.rows):
-            label = f"Row {row + 1}"
-            code = self.query_one(f"#journal_code_{row}", Select).value
-            try:
-                end = parse_time(self.query_one(f"#journal_out_{row}", Input).value)
-            except ValueError as exc:
-                raise ValueError(f"{label} Out: {exc}") from exc
-
-            if code is not Select.NULL:
-                if start is None:
-                    raise ValueError(f"{label} has a Code but no In time.")
-                if end is None:
-                    raise ValueError(f"{label} has a Code but no Out time.")
-                if end <= start:
-                    raise ValueError(f"{label}: Out must be after In.")
-                entries.append(
-                    (
-                        str(code),
-                        datetime.combine(day, start),
-                        datetime.combine(day, end),
-                    )
-                )
-            # The next row always starts when this one ends.
-            start = end
-        return entries
+        return [
+            (entry.code, entry.start, entry.end)
+            for entry in pages.page_entries(self.page_from_grid(day))
+            if entry.end is not None
+        ]
 
     def submit(self) -> None:
-        """Validate the grid and write every logged row to the database."""
+        """Sync the page into the database.
+
+        New rows are added, edited rows replace the punch they came from,
+        and unchanged rows are left alone. Nothing is ever deleted.
+        """
+        if self.locked:
+            self.notify(
+                "This day has overlapping punches. Fix them before journaling it.",
+                title="Journal",
+                severity="error",
+            )
+            return
         try:
-            entries = self.collect_entries()
+            day = parse_date(self.query_one("#journal_date", Input).value)
+            if day != self.day:
+                raise ValueError(f"Enter the whole date; this page is for {self.day}.")
+            page = self.page_from_grid(day)
+            punches = pages.day_punches(day)
+            plan = pages.plan_sync(page, punches)
         except ValueError as exc:
             self.notify(str(exc), title="Journal", severity="error")
             return
-        if not entries:
+        if not (plan.adds or plan.replaces or plan.unchanged or plan.stale):
             self.notify(
                 "Nothing to log. Pick a Code on at least one row.",
                 title="Journal",
@@ -1259,44 +1310,106 @@ class Journal(Container):
             )
             return
 
-        by_code: dict[str, list[tuple[datetime, datetime]]] = {}
-        for code_id, start, end in entries:
-            by_code.setdefault(code_id, []).append((start, end))
+        if plan.changes:
+            try:
+                pages.apply_sync(plan, page, set(code_names()))
+            except ThymedError as exc:
+                self.notify(str(exc), title="Journal", severity="error")
+                return
+            self.origins = [row.origin for row in page.rows]
+            self.schedule_save()
+            self.flush()
+        self.report_sync(day, plan)
+        self.refresh_rebuild(page, pages.day_punches(day))
 
-        # Make sure every code still exists before writing anything.
-        missing = [code_id for code_id in by_code if code_id not in code_names()]
-        if missing:
+    def report_sync(self, day: date, plan: pages.SyncPlan) -> None:
+        """Tell the user what Submit did."""
+        if plan.stale:
+            rows = ", ".join(str(entry.row + 1) for entry in plan.stale)
             self.notify(
-                f"ChargeCode(s) no longer in the database: {', '.join(missing)}",
+                f"Row(s) {rows} changed in the database since this page was "
+                "saved, so they were skipped. Rebuild to see the current punches.",
                 title="Journal",
-                severity="error",
+                severity="warning",
             )
-            return
-
-        for code_id, times in by_code.items():
-            code = thymed.get_code(int(code_id))
-            if code.is_active:
-                # Keep an open punch last, so the next punch still closes it.
-                code.times[-1:-1] = times
-            else:
-                code.times.extend(times)
-            code.write_json()
-
-        hours = sum((end - start).total_seconds() for _, start, end in entries) / 3600
-        day = entries[0][1].date()
-        self.notify(
-            f"Logged {len(entries)} entries ({hours:.2f} h) on {day}.",
-            title="Journal",
+        message = (
+            f"{day}: added {len(plan.adds)}, updated {len(plan.replaces)}, "
+            f"unchanged {len(plan.unchanged)}."
         )
-        self.clear_rows()
+        if plan.orphaned:
+            message += (
+                f"\n{len(plan.orphaned)} punch(es) that day aren't on this page "
+                "and were left as they are."
+            )
+        self.notify(message, title="Journal")
 
     def clear_rows(self) -> None:
-        """Reset every row, keeping the selected date."""
+        """Reset every row and forget the saved page for this day.
+
+        Punches already in the database are untouched.
+        """
+        self.discard_pending()
         for select in self.query(Select):
             select.clear()
         for field in self.query(Input):
             if field.id != "journal_date":
                 field.value = ""
+        self.origins = [None] * self.rows
+        if self.day is None or self.locked:
+            return
+        blank = pages.JournalPage(self.day)
+        try:
+            pages.delete_page(self.day)
+        except (ThymedError, OSError) as exc:
+            self.notify(str(exc), title="Journal", severity="error")
+        self.snapshot = blank.to_dict()
+        self.refresh_rebuild(blank, pages.day_punches(self.day))
+
+    async def rebuild(self) -> None:
+        """Replace this page with one built from the database."""
+        if self.day is None:  # pragma: no cover - always loaded once mounted
+            return
+        self.discard_pending()
+        try:
+            pages.delete_page(self.day)
+        except (ThymedError, OSError) as exc:
+            self.notify(str(exc), title="Journal", severity="error")
+            return
+        await self.load_for(self.day)
+
+    def confirm_clear(self) -> None:
+        """Clear, asking first if rows mirror database punches."""
+        if not any(self.origins):
+            self.clear_rows()
+            return
+
+        def done(ok: bool | None) -> None:
+            if ok:
+                self.clear_rows()
+
+        self.app.push_screen(
+            Confirm(
+                "Clear this page? Punches already in the database stay there.",
+                id="journal_confirm",
+            ),
+            done,
+        )
+
+    def confirm_rebuild(self) -> None:
+        """Rebuild after the user agrees to lose this page."""
+
+        def done(ok: bool | None) -> None:
+            if ok:
+                self.call_later(self.rebuild)
+
+        self.app.push_screen(
+            Confirm(
+                "Replace this page with the punches in the database? "
+                "Unsubmitted rows and tags on this page will be lost.",
+                id="journal_confirm",
+            ),
+            done,
+        )
 
     def show_summary(self) -> None:
         """Open the per-Code totals in a modal."""
@@ -1309,7 +1422,8 @@ class Journal(Container):
             "journal_next": lambda: self.shift_date(1),
             "journal_today": lambda: self.shift_date(None),
             "journal_submit": self.submit,
-            "journal_clear": self.clear_rows,
+            "journal_clear": self.confirm_clear,
+            "journal_rebuild": self.confirm_rebuild,
             "journal_summary": self.show_summary,
         }
         if event.button.id == "journal_add":
@@ -1318,6 +1432,93 @@ class Journal(Container):
         elif event.button.id in actions:
             event.stop()
             actions[event.button.id]()
+
+
+class Confirm(ModalScreen[bool]):
+    """Ask a yes/no question."""
+
+    BINDINGS = [("escape", "no", "Cancel")]
+
+    def __init__(self, question: str, id: str | None = None) -> None:
+        super().__init__(id=id)
+        self.question = question
+
+    @no_type_check
+    def compose(self) -> ComposeResult:
+        with Container(classes="journal-dialog"):
+            yield Static(self.question, classes="journal-question")
+            yield Horizontal(
+                Button("Yes", variant="warning", id="confirm_yes", compact=True),
+                Button("No", variant="primary", id="confirm_no", compact=True),
+                classes="journal-dialog-buttons",
+            )
+
+    def action_no(self) -> None:
+        """Answer no."""
+        self.dismiss(False)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        """Answer the question."""
+        event.stop()
+        self.dismiss(event.button.id == "confirm_yes")
+
+
+class JournalConflicts(ModalScreen[None]):
+    """A read-only list of a day's punches that overlap each other."""
+
+    BINDINGS = [("escape", "dismiss", "Close")]
+
+    def __init__(
+        self,
+        day: date,
+        punches: list[pages.Punch],
+        overlaps: list[tuple[pages.Punch, pages.Punch]],
+        names: dict[str, str],
+    ) -> None:
+        super().__init__()
+        self.day = day
+        self.punches = punches
+        self.overlaps = overlaps
+        self.names = names
+
+    @no_type_check
+    def compose(self) -> ComposeResult:
+        with Container(classes="journal-dialog"):
+            yield Title(f"Overlapping punches on {self.day}", classes="journal-title")
+            yield Static(
+                "The Journal shows a day as one timeline, so it can't show "
+                "punches that overlap. Nothing has been changed. Fix them with "
+                "the punch file, then reopen this day.",
+                classes="journal-question",
+            )
+            yield DataTable(
+                id="journal_conflicts_table", cursor_type="none", zebra_stripes=True
+            )
+            yield Button(
+                "Close", variant="primary", id="journal_conflicts_close", compact=True
+            )
+
+    def on_mount(self) -> None:
+        """List every punch, flagging the ones that overlap."""
+        table = self.query_one("#journal_conflicts_table", DataTable)
+        table.add_columns("Code", "Name", "In", "Out", "")
+        involved = {punch for pair in self.overlaps for punch in pair}
+        for punch in self.punches:
+            flag = punch in involved
+            style = "bold red" if flag else ""
+            table.add_row(
+                punch.code,
+                self.names.get(punch.code, "(deleted)"),
+                Text(f"{punch.start:%H:%M:%S}", style=style),
+                Text(f"{punch.end:%H:%M:%S}" if punch.end else "open", style=style),
+                Text("overlap" if flag else "", style=style),
+            )
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        """Close the list."""
+        if event.button.id == "journal_conflicts_close":
+            event.stop()
+            self.dismiss()
 
 
 class JournalSummary(ModalScreen):
@@ -1478,9 +1679,8 @@ class ThymedApp(App[None]):
         ("m", "toggle_sidebar", "Menu"),
         ("f1", "launch_punch", "Punch Screen"),
         ("f2", "launch_chargecode", "ChargeCode Manager"),
-        ("f3", "launch_entry", "Entry Form"),
+        ("f3", "launch_journal", "Journal"),
         ("f4", "launch_report", "Reporting"),
-        ("f5", "launch_journal", "Journal"),
         ("f12", "launch_settings", "Settings"),
         Binding("escape", "app.quit", "Quit", show=True),
     ]
@@ -1530,13 +1730,6 @@ class ThymedApp(App[None]):
         """This method 'launches' the reporting applet."""
         await self.query_one("#applet").remove()
         new = Reporting(id="applet")
-        self.query_one(InfoPane).info = new.info
-        self.query_one(Body).mount(new)
-
-    async def action_launch_entry(self) -> None:
-        """This method 'launches' the entry applet."""
-        await self.query_one("#applet").remove()
-        new = EntryForm(id="applet")
         self.query_one(InfoPane).info = new.info
         self.query_one(Body).mount(new)
 
@@ -1621,9 +1814,6 @@ class ThymedApp(App[None]):
         elif "report" in classes:
             self.action_toggle_sidebar()
             await self.action_launch_report()
-        elif "entry" in classes:
-            self.action_toggle_sidebar()
-            await self.action_launch_entry()
         elif "journal" in classes:
             self.action_toggle_sidebar()
             await self.action_launch_journal()

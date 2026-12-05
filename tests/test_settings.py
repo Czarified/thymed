@@ -34,7 +34,7 @@ def settings_env(tmp_path):
     orig_options = {
         k: dict(v) if isinstance(v, dict) else v for k, v in options.items()
     }
-    orig = (thymed._DATA, thymed._CHARGES, thymed._CONFIG)
+    orig = (thymed._DATA, thymed._CHARGES, thymed._CONFIG, thymed._JOURNAL)
 
     options.clear()
     options.update(
@@ -47,12 +47,13 @@ def settings_env(tmp_path):
         }
     )
     thymed._DATA, thymed._CHARGES, thymed._CONFIG = data_file, charges_file, config_file
+    thymed._JOURNAL = tmp_path / "journal.json"
 
     yield tmp_path
 
     options.clear()
     options.update(orig_options)
-    thymed._DATA, thymed._CHARGES, thymed._CONFIG = orig
+    thymed._DATA, thymed._CHARGES, thymed._CONFIG, thymed._JOURNAL = orig
 
 
 def test_set_data_file_creates_and_persists(settings_env):
@@ -138,6 +139,19 @@ async def test_settings_applet(settings_env):
         settings.apply_charges_file()
         await pilot.pause()
         assert settings.query_one("#setting_default", Select).is_blank()
+
+        # Journal file, by pressing Enter; a bad one is refused.
+        journal = settings_env / "pages" / "journal.json"
+        field = settings.query_one("#setting_journal", Input)
+        field.value = str(journal)
+        await field.action_submit()
+        await pilot.pause()
+        assert thymed._JOURNAL == journal.resolve()
+        assert thymed.get_setting("database", "journal") == journal.resolve().as_posix()
+        settings.query_one("#setting_journal", Input).value = str(bad)
+        settings.query_one("#apply_journal", Button).press()
+        await pilot.pause()
+        assert thymed._JOURNAL == journal.resolve()
 
         # Export folder.
         export = settings_env / "exports"
