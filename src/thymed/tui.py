@@ -183,7 +183,6 @@ class Sidebar(Container):
             Button("Punch Screen", classes="option punch", variant="success"),
             Button("ChargeCode Manager", classes="option charge", variant="success"),
             Button("Reporting", classes="option report", variant="success"),
-            Button("Entry From", classes="option entry", variant="success"),
             Button("Journal", classes="option journal", variant="success"),
             Button("Settings", classes="option settings", variant="success"),
         )
@@ -828,125 +827,6 @@ class UnderConstruction(Container):
     @no_type_check
     def compose(self) -> ComposeResult:
         yield Title("🛠 WIP 🛠")
-
-
-class EntryForm(Container):
-    """Timesheet Entry form.
-
-    The Entry Form offers another option for chargecode
-    data entry. Instead of punching in and out of a code,
-    sometimes it may be necessary or convenient to enter
-    information directly. With this form, you can define
-    in- and out- date and times for a specific ChargeCode.
-    """
-
-    # Info is just a formatted version of the docstring.
-    info = (
-        __doc__.split("\n")[0]
-        + "\n"
-        + " ".join([line.strip() for line in __doc__.split("\n")[1:]])
-    )
-
-    def get_data(self) -> list:
-        """Function to retrieve Thymed data."""
-        with open(thymed._CHARGES) as f:
-            try:
-                codes = json.load(f, object_hook=thymed.object_decoder)
-
-                # Sort the codes dictionary by key (code id)
-                sorted_codes = sorted(codes.items(), key=lambda kv: int(kv[0]))
-                codes = [x[1] for x in sorted_codes]
-            except json.JSONDecodeError:  # pragma: no cover
-                self.notify("Got JSON Error", severity="error")
-                # If the file is completely blank, we will get an error
-                codes = [("No Codes Found", 0)]
-
-        out = []
-        for code in codes:
-            out.append((code.name, str(code.id)))
-
-        return out
-
-    @no_type_check
-    def compose(self) -> ComposeResult:
-        yield Grid(
-            Title("Time Entry Form", id="question"),
-            Static("ChargeCode: ", classes="right"),
-            Select(options=self.get_data(), id="entry_id"),
-            Static("Date: ", classes="right"),
-            Input(placeholder="YYYYMMDD ex. 17760704", id="entry_date"),
-            Static("Time In: ", classes="right"),
-            Input(placeholder="HHMM ex. 0815", id="entry_in"),
-            Static("Time Out: ", classes="right"),
-            Input(placeholder="HHMM ex. 1730", id="entry_out"),
-            Button("Submit", variant="success", id="submit"),
-            id="form",
-        )
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        """Handle the submit button press."""
-        if event.button.id != "submit":
-            return
-
-        try:
-            entry_id = self.query_one("#entry_id").value
-            if entry_id is None:
-                self.notify(
-                    "Please select a ChargeCode.", title="Error", severity="error"
-                )
-                return
-
-            entry_date_str = str(self.query_one("#entry_date").value)
-            entry_date = datetime.strptime(entry_date_str, "%Y%m%d")
-
-            entry_in_str = str(self.query_one("#entry_in").value)
-            entry_in_time = datetime.strptime(entry_in_str, "%H%M").time()
-
-            entry_out_str = str(self.query_one("#entry_out").value)
-            entry_out_time = datetime.strptime(entry_out_str, "%H%M").time()
-
-            start_dt = datetime.combine(entry_date.date(), entry_in_time)
-            end_dt = datetime.combine(entry_date.date(), entry_out_time)
-
-            if end_dt <= start_dt:
-                self.notify(
-                    "Out time must be after In time.", title="Error", severity="error"
-                )
-                return
-
-            code = thymed.get_code(int(entry_id))
-            if code:
-                code.times.append((start_dt, end_dt))
-                code.write_json()
-                self.notify(
-                    f"Entered information for {code.name}:\n"
-                    f"Date={entry_date.date()}\n"
-                    f"Time_In={entry_in_time}\n"
-                    f"Time_Out={entry_out_time}",
-                    title="Time Entry Success",
-                    severity="information",
-                )
-                # Clear inputs after success
-                self.query_one("#entry_date").value = ""
-                self.query_one("#entry_in").value = ""
-                self.query_one("#entry_out").value = ""
-            else:
-                self.notify(
-                    f"Cannot find the charge code with id: {entry_id}",
-                    title="Error",
-                    severity="error",
-                )
-
-        except ValueError:
-            self.notify(
-                "Invalid Date or Time format. Please use YYYYMMDD and HHMM.",
-                title="Input Error",
-                severity="error",
-            )
-        except Exception as e:
-            self.notify(
-                f"An unexpected error occurred: {e}", title="Error", severity="error"
-            )
 
 
 JOURNAL_ROWS = 10
@@ -1608,7 +1488,7 @@ class JournalConflicts(ModalScreen[None]):
             yield Static(
                 "The Journal shows a day as one timeline, so it can't show "
                 "punches that overlap. Nothing has been changed. Fix them with "
-                "the Entry Form or the punch file, then reopen this day.",
+                "the punch file, then reopen this day.",
                 classes="journal-question",
             )
             yield DataTable(
@@ -1799,9 +1679,8 @@ class ThymedApp(App[None]):
         ("m", "toggle_sidebar", "Menu"),
         ("f1", "launch_punch", "Punch Screen"),
         ("f2", "launch_chargecode", "ChargeCode Manager"),
-        ("f3", "launch_entry", "Entry Form"),
+        ("f3", "launch_journal", "Journal"),
         ("f4", "launch_report", "Reporting"),
-        ("f5", "launch_journal", "Journal"),
         ("f12", "launch_settings", "Settings"),
         Binding("escape", "app.quit", "Quit", show=True),
     ]
@@ -1851,13 +1730,6 @@ class ThymedApp(App[None]):
         """This method 'launches' the reporting applet."""
         await self.query_one("#applet").remove()
         new = Reporting(id="applet")
-        self.query_one(InfoPane).info = new.info
-        self.query_one(Body).mount(new)
-
-    async def action_launch_entry(self) -> None:
-        """This method 'launches' the entry applet."""
-        await self.query_one("#applet").remove()
-        new = EntryForm(id="applet")
         self.query_one(InfoPane).info = new.info
         self.query_one(Body).mount(new)
 
@@ -1942,9 +1814,6 @@ class ThymedApp(App[None]):
         elif "report" in classes:
             self.action_toggle_sidebar()
             await self.action_launch_report()
-        elif "entry" in classes:
-            self.action_toggle_sidebar()
-            await self.action_launch_entry()
         elif "journal" in classes:
             self.action_toggle_sidebar()
             await self.action_launch_journal()

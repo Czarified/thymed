@@ -155,12 +155,10 @@ async def test_tui_logic_booster_comprehensive(  # noqa: C901
     mock_on_mount, tui_isolated_env
 ):
     """Hit logic in tui.py safely using direct method calls."""
-    from thymed.tui import EntryForm, PunchForm, Reporting, Version
+    from thymed.tui import PunchForm, Reporting, Version
 
     # Isolated hits
     Version().render()
-    ef = EntryForm()
-    ef.get_data()
 
     app = ThymedApp()
 
@@ -273,17 +271,6 @@ async def test_tui_logic_booster_comprehensive(  # noqa: C901
                 applet = app.query_one(Reporting)
                 applet.refresh_report()
 
-                # Entry Form Setup
-                await app.action_launch_entry()
-                await pilot.pause()
-                applet = app.query_one(EntryForm)
-                try:
-                    applet.on_button_pressed(
-                        Button.Pressed(applet.query_one("#submit", Button))
-                    )
-                except Exception:
-                    pass
-
                 # Settings Setup
                 await app.action_launch_settings()
                 await pilot.pause()
@@ -293,7 +280,6 @@ async def test_tui_logic_booster_comprehensive(  # noqa: C901
                     "punch",
                     "charge",
                     "report",
-                    "entry",
                     "journal",
                     "settings",
                 ]:
@@ -487,8 +473,44 @@ async def test_journal_date_buttons(tui_isolated_env):
         journal.shift_date(1)
         assert field.value == "garbage"
 
-        await pilot.press("f5")
+        await pilot.press("f3")
         await pilot.pause()
+
+
+@pytest.mark.asyncio
+async def test_journal_replaces_entry_form(tui_isolated_env):
+    """The Journal sits on F3 and in the menu; the Entry Form is gone."""
+    from thymed.tui import InfoPane, Journal, PunchForm, Sidebar
+
+    app = ThymedApp()
+    async with app.run_test(size=(140, 50)) as pilot:
+        labels = [str(b.label) for b in app.query_one(Sidebar).query(Button)]
+        assert labels == [
+            "Punch Screen",
+            "ChargeCode Manager",
+            "Reporting",
+            "Journal",
+            "Settings",
+        ]
+        keys = {binding[0]: binding[1] for binding in app.BINDINGS[:-1]}
+        assert keys["f3"] == "launch_journal"
+        assert "f5" not in keys
+        assert "launch_entry" not in keys.values()
+
+        assert app.query(PunchForm)
+        await pilot.press("f3")
+        await pilot.pause()
+        assert app.query(Journal)
+        assert app.query_one(InfoPane).info == Journal.info
+
+        # The menu button opens it too.
+        await pilot.press("f1")
+        await pilot.pause()
+        app.action_toggle_sidebar()
+        await pilot.pause()
+        app.query_one(".option.journal", Button).press()
+        await pilot.pause()
+        assert app.query(Journal)
 
 
 @pytest.mark.asyncio
