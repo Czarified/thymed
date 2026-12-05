@@ -47,6 +47,7 @@ from textual.widgets import (
     SelectionList,
     Static,
 )
+from textual.widgets._select import SelectCurrent
 
 # from textual_datepicker import DateSelect
 from textual_plotext import PlotextPlot
@@ -977,6 +978,23 @@ def parse_date(text: str) -> date:
     raise ValueError(f"Invalid date {text!r}. Use YYYY-MM-DD.")
 
 
+class CodeSelect(Select[str]):
+    """A narrow Select whose dropdown lists each Code with its Name.
+
+    The dropdown is a screen overlay, so it can be wider than the
+    column; once picked, the control itself shows only the Code.
+    """
+
+    def _watch_value(self, value: Any) -> None:
+        super()._watch_value(value)
+        if value == Select.NULL:
+            return
+        try:
+            self.query_one(SelectCurrent).update(str(value))
+        except NoMatches:  # pragma: no cover - set before mounting
+            pass
+
+
 class Journal(Container):
     """Log multiple ChargeCodes within a single day.
 
@@ -1002,7 +1020,7 @@ class Journal(Container):
 
     def row_widgets(self, row: int) -> list[Widget]:
         """Build the widgets for one row of the grid, in column order."""
-        options = [(id, id) for id in self.names]
+        options = [(f"{id} - {name}", id) for id, name in self.names.items()]
         if row == 0:
             start: Widget = Input(
                 placeholder="HHMM",
@@ -1014,7 +1032,7 @@ class Journal(Container):
         else:
             start = Static("--:--", id=f"journal_in_{row}", classes="journal-in")
         return [
-            Select(options, prompt="--", id=f"journal_code_{row}", compact=True),
+            CodeSelect(options, prompt="--", id=f"journal_code_{row}", compact=True),
             Input(
                 placeholder="tag",
                 max_length=16,

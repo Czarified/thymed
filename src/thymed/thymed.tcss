@@ -359,6 +359,12 @@ Journal .journal-columns {
     height: 1fr;
 }
 
+#journal_grid CodeSelect > SelectOverlay {
+    width: auto;
+    min-width: 30;
+    max-width: 60;
+}
+
 #journal_footer {
     border-top: solid $primary-darken-2;
 }

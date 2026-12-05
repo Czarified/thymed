@@ -525,6 +525,29 @@ async def test_journal_add_row_and_totals(tui_isolated_env):
 
 
 @pytest.mark.asyncio
+async def test_journal_code_dropdown(tui_isolated_env):
+    """The dropdown lists Code and Name; the picked cell shows just the Code."""
+    from textual.widgets import Select
+    from textual.widgets._select import SelectCurrent, SelectOverlay
+
+    _journal_codes()
+    app = ThymedApp()
+    async with app.run_test(size=(140, 50)) as pilot:
+        journal = await _launch_journal(app, pilot)
+        select = journal.query_one("#journal_code_0", Select)
+        overlay = select.query_one(SelectOverlay)
+        prompts = [str(overlay.get_option_at_index(i).prompt) for i in (1, 2)]
+        assert prompts == ["101 - Alpha", "202 - Beta"]
+
+        select.value = "202"
+        await pilot.pause()
+        assert str(select.query_one(SelectCurrent).label) == "202"
+        select.clear()
+        await pilot.pause()
+        assert select.query_one(SelectCurrent).label is Select.NULL
+
+
+@pytest.mark.asyncio
 async def test_journal_summary_modal(tui_isolated_env):
     """Summary ranks each Code's hours, largest first, with a total."""
     from textual.widgets import DataTable, Select
