@@ -11,3 +11,4 @@ extensions = [
 ]
 autodoc_typehints = "description"
 html_theme = "furo"
+exclude_patterns = ["_build", "scripts"]
