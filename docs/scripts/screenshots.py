@@ -6,8 +6,13 @@ Run from the repository root::
 
 Thymed reads its config from ``~/.thymed`` at import time, so this script
 points ``HOME`` at a throwaway folder *before* importing it. Your real
-Thymed data is never read or written. Screenshots are written as SVG to
-``docs/_static/screenshots``.
+Thymed data is never read or written.
+
+Textual saves screenshots as SVG, but SVG viewers disagree on how to lay
+out its text (desktop viewers using librsvg mangle it). So each SVG is
+rendered to PNG with headless Firefox, and the PNGs are written to
+``docs/_static/screenshots``. Firefox is required: either ``firefox`` on
+the PATH or the ``org.mozilla.firefox`` Flatpak.
 """
 
 from __future__ import annotations
@@ -18,6 +23,7 @@ import os
 import random
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from datetime import date, datetime, time, timedelta
@@ -137,13 +143,12 @@ export_dir = "~/Documents/timesheets"
     return home
 
 
-async def shoot() -> None:
+async def shoot(svg_dir: Path) -> None:
     """Drive the TUI and save a screenshot of each applet."""
     from textual.widgets import Input, SelectionList
 
     from thymed.tui import Journal, ThymedApp
 
-    OUT.mkdir(parents=True, exist_ok=True)
     app = ThymedApp()
 
     async with app.run_test(size=SIZE) as pilot:
@@ -156,10 +161,9 @@ async def shoot() -> None:
 
         async def save(name: str) -> None:
             await settle()
-            path = OUT / f"{name}.svg"
-            app.save_screenshot(filename=path.name, path=str(OUT))
+            path = svg_dir / f"{name}.svg"
+            app.save_screenshot(filename=path.name, path=str(svg_dir))
             polish_svg(path)
-            print(f"  wrote {path.name}")
 
         # The menu needs a taller terminal to show every button.
         await pilot.resize_terminal(SIZE[0], MENU_HEIGHT)
@@ -207,7 +211,21 @@ async def shoot() -> None:
 # a baseline CHAR_HEIGHT below the top of its row, which is LINE_HEIGHT tall.
 CHAR_HEIGHT = 20
 LINE_HEIGHT = CHAR_HEIGHT * 1.22
-BLOCKS = {"█": (0.0, 1.0), "▌": (0.0, 0.5), "▐": (0.5, 1.0)}
+# Block elements as (left, right, top, bottom) fractions of their cell.
+BLOCKS = {
+    "█": (0, 1, 0, 1),
+    "▌": (0, 1 / 2, 0, 1),
+    "▐": (1 / 2, 1, 0, 1),
+    "▊": (0, 3 / 4, 0, 1),
+    "▎": (0, 1 / 4, 0, 1),
+    "▏": (0, 1 / 8, 0, 1),
+    "▕": (7 / 8, 1, 0, 1),
+    "▀": (0, 1, 0, 1 / 2),
+    "▄": (0, 1, 1 / 2, 1),
+    "▅": (0, 1, 3 / 8, 1),
+    "▔": (0, 1, 0, 1 / 8),
+    "▁": (0, 1, 7 / 8, 1),
+}
 TEXT = re.compile(
     r'<text class="(?P<cls>[^"]+)" x="(?P<x>[\d.]+)" y="(?P<y>[\d.]+)" '
     r'textLength="(?P<w>[\d.]+)"(?P<rest>[^>]*)>(?P<body>[^<]*)</text>'
@@ -232,23 +250,26 @@ def polish_svg(path: Path) -> None:
             return m[0]
         cell = float(m["w"]) / len(cells)
         top = float(m["y"]) - CHAR_HEIGHT + 1.5
-        # Merge touching blocks into one span each, so no seams are left
-        # between neighbouring rectangles either.
+        # Merge touching blocks of the same height into one span each, so
+        # no seams are left between neighbouring rectangles either.
         spans: list[list[float]] = []
         for i, char in enumerate(cells):
             if char not in BLOCKS:
                 continue
-            left, right = (i + edge for edge in BLOCKS[char])
-            if spans and spans[-1][1] == left:
-                spans[-1][1] = right
+            left, right, y0, y1 = BLOCKS[char]
+            if spans and spans[-1][1] == i + left and spans[-1][2:] == [y0, y1]:
+                spans[-1][1] = i + right
             else:
-                spans.append([left, right])
+                spans.append([i + left, i + right, y0, y1])
         x0 = float(m["x"])
         rects = "".join(
-            f'<rect fill="{fill}" x="{x0 + cell * left:.2f}" y="{top:.2f}" '
-            f'width="{cell * (right - left):.2f}" '
-            f'height="{LINE_HEIGHT + 0.25:.2f}" shape-rendering="crispEdges"/>'
-            for left, right in spans
+            f'<rect fill="{fill}" x="{x0 + cell * left:.2f}" '
+            f'y="{top + LINE_HEIGHT * y0:.2f}" width="{cell * (right - left):.2f}" '
+            # Full-height blocks overlap the next row slightly, like Rich's
+            # own background cells, so rows join without a gap.
+            f'height="{LINE_HEIGHT * (y1 - y0) + (0.25 if y1 == 1 else 0):.2f}" '
+            'shape-rendering="crispEdges"/>'
+            for left, right, y0, y1 in spans
         )
         rest = "".join("&#160;" if c in BLOCKS else c for c in cells)
         if not rest.replace("&#160;", ""):
@@ -263,7 +284,7 @@ def polish_svg(path: Path) -> None:
     path.write_text("\n".join(line.rstrip() for line in svg.splitlines()) + "\n")
 
 
-def shoot_cli() -> None:
+def shoot_cli(svg_dir: Path) -> None:
     """Record a short CLI session (punch, then list) as an SVG."""
     from click.testing import CliRunner
     from rich.console import Console
@@ -280,9 +301,54 @@ def shoot_cli() -> None:
             console.print()
     finally:
         cli.Console = original
-    console.save_svg(str(OUT / "cli.svg"), title="thymed")
-    polish_svg(OUT / "cli.svg")
-    print("  wrote cli.svg")
+    console.save_svg(str(svg_dir / "cli.svg"), title="thymed")
+    polish_svg(svg_dir / "cli.svg")
+
+
+def firefox(*paths: Path) -> list[str]:
+    """The command to run headless Firefox, with access to ``paths``."""
+    if shutil.which("firefox"):
+        return ["firefox"]
+    flatpak = shutil.which("flatpak")
+    app = "org.mozilla.firefox"
+    if (
+        flatpak
+        and subprocess.run([flatpak, "info", app], capture_output=True).returncode == 0
+    ):
+        grants = [f"--filesystem={path}" for path in paths]
+        return [flatpak, "run", *grants, app]
+    raise SystemExit("Firefox is needed to render the screenshots to PNG.")
+
+
+def render_pngs(svg_dir: Path, profile: Path) -> None:
+    """Render every SVG in ``svg_dir`` to a PNG of the same size in OUT."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    profile.mkdir(exist_ok=True)
+    command = firefox(svg_dir, OUT, profile)
+    for svg in sorted(svg_dir.glob("*.svg")):
+        box = re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', svg.read_text())
+        assert box, f"No viewBox in {svg}"
+        width, height = (round(float(n)) for n in box.groups())
+        png = OUT / f"{svg.stem}.png"
+        png.unlink(missing_ok=True)
+        subprocess.run(
+            [
+                *command,
+                "--headless",
+                "--no-remote",
+                "--profile",
+                str(profile),
+                "--screenshot",
+                str(png),
+                f"--window-size={width},{height}",
+                svg.as_uri(),
+            ],
+            capture_output=True,
+            timeout=120,
+        )
+        if not png.exists():
+            raise SystemExit(f"Firefox didn't write {png.name}.")
+        print(f"  wrote {png.name} ({width}x{height})")
 
 
 def main() -> None:
@@ -293,11 +359,14 @@ def main() -> None:
     if "thymed" in sys.modules:
         raise SystemExit("Run this as a script so thymed loads the fake HOME.")
     print(f"Synthetic data in {home}")
+    svg_dir = home / "svg"
+    svg_dir.mkdir()
     try:
-        asyncio.run(shoot())
-        shoot_cli()
+        asyncio.run(shoot(svg_dir))
+        shoot_cli(svg_dir)
+        render_pngs(svg_dir, home / "firefox-profile")
     finally:
-        os.chdir(OUT)
+        os.chdir(OUT.parent)
         shutil.rmtree(home, ignore_errors=True)
 
 

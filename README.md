@@ -14,12 +14,12 @@
 [tests]: https://github.com/czarified/thymed/actions?workflow=Tests
 [codecov]: https://app.codecov.io/gh/czarified/thymed
 
-![Thymed Reporting: stacked hours per ChargeCode over the last month, with a totals table](https://raw.githubusercontent.com/czarified/thymed/master/docs/_static/screenshots/reporting.svg)
+![Thymed Reporting: stacked hours per ChargeCode over the last month, with a totals table](https://raw.githubusercontent.com/czarified/thymed/master/docs/_static/screenshots/reporting.png)
 
 <table>
   <tr>
-    <td width="50%"><img alt="Journal: log a whole day across ChargeCodes" src="https://raw.githubusercontent.com/czarified/thymed/master/docs/_static/screenshots/journal.svg"></td>
-    <td width="50%"><img alt="Journal Summary: hours per ChargeCode for the day" src="https://raw.githubusercontent.com/czarified/thymed/master/docs/_static/screenshots/journal-summary.svg"></td>
+    <td width="50%"><img alt="Journal: log a whole day across ChargeCodes" src="https://raw.githubusercontent.com/czarified/thymed/master/docs/_static/screenshots/journal.png"></td>
+    <td width="50%"><img alt="Journal Summary: hours per ChargeCode for the day" src="https://raw.githubusercontent.com/czarified/thymed/master/docs/_static/screenshots/journal-summary.png"></td>
   </tr>
   <tr>
     <td align="center"><b>Journal</b>: log a whole day, row by row</td>
@@ -69,8 +69,8 @@ Thymed remembers your theme and your last report settings between sessions.
 
 <table>
   <tr>
-    <td width="50%"><img alt="ChargeCode Manager" src="https://raw.githubusercontent.com/czarified/thymed/master/docs/_static/screenshots/chargecodes.svg"></td>
-    <td width="50%"><img alt="Settings" src="https://raw.githubusercontent.com/czarified/thymed/master/docs/_static/screenshots/settings.svg"></td>
+    <td width="50%"><img alt="ChargeCode Manager" src="https://raw.githubusercontent.com/czarified/thymed/master/docs/_static/screenshots/chargecodes.png"></td>
+    <td width="50%"><img alt="Settings" src="https://raw.githubusercontent.com/czarified/thymed/master/docs/_static/screenshots/settings.png"></td>
   </tr>
 </table>
 
@@ -89,7 +89,7 @@ $ thymed tui            # launch the TUI
 
 All of these work with `uvx`, e.g. `uvx thymed punch`.
 
-![thymed punch and thymed list in a terminal](https://raw.githubusercontent.com/czarified/thymed/master/docs/_static/screenshots/cli.svg)
+![thymed punch and thymed list in a terminal](https://raw.githubusercontent.com/czarified/thymed/master/docs/_static/screenshots/cli.png)
 
 See the [Command-line Reference] for every option.
 

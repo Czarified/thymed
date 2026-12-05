@@ -24,7 +24,7 @@ always describes the current applet. The footer lists the keys.
 Press `m` to slide out the menu. It has a button for each applet, links to the
 docs and issue tracker, and the version you're running.
 
-![The menu sidebar](_static/screenshots/menu.svg)
+![The menu sidebar](_static/screenshots/menu.png)
 
 ## Punch Screen (`F1`)
 
@@ -32,7 +32,7 @@ The quickest way to clock in or out. Type a ChargeCode id and press Enter, or
 click **Punch**. That code flips between active and inactive, and a
 notification confirms which way it went.
 
-![Punch Screen](_static/screenshots/punch.svg)
+![Punch Screen](_static/screenshots/punch.png)
 
 ## ChargeCode Manager (`F2`)
 
@@ -40,14 +40,14 @@ A table of every ChargeCode with its description and whether you're on the
 clock for it. **Add** opens a dialog for a new code's id, name, and
 description. **Remove** permanently deletes a code and all of its punches, so use it with care.
 
-![ChargeCode Manager](_static/screenshots/chargecodes.svg)
+![ChargeCode Manager](_static/screenshots/chargecodes.png)
 
 ## Journal (`F3`)
 
 The Journal is for logging a whole day at once, even after the fact. It works
 like a paper timesheet.
 
-![Journal](_static/screenshots/journal.svg)
+![Journal](_static/screenshots/journal.png)
 
 1. Pick the day with the **◀ / ▶** buttons, type a date, or click **Today**.
 2. Enter the start of your day in the first **In** field.
@@ -79,13 +79,13 @@ saved, for example from the CLI. It rebuilds the page from the database.
 
 **Summary** ranks the day's codes by hours, with a share bar for each.
 
-![Journal Summary](_static/screenshots/journal-summary.svg)
+![Journal Summary](_static/screenshots/journal-summary.png)
 
 ## Reporting (`F4`)
 
 Chart your hours for one or more ChargeCodes at once.
 
-![Reporting](_static/screenshots/reporting.svg)
+![Reporting](_static/screenshots/reporting.png)
 
 - **Codes**: tick up to 8 codes in the list on the right. Each code keeps its
   color while it's selected.
@@ -102,7 +102,7 @@ Your last period and chart are remembered for next time.
 
 ## Settings (`F12`)
 
-![Settings](_static/screenshots/settings.svg)
+![Settings](_static/screenshots/settings.png)
 
 Change where the data files live, the default ChargeCode, the report export
 folder, and the theme. Changes take effect and are saved to `config.toml`

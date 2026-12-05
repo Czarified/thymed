@@ -14,7 +14,7 @@ $ thymed tui            # launch the TUI
 No install needed with [uv](https://docs.astral.sh/uv/): put `uvx` in front of
 any of these, e.g. `uvx thymed list`.
 
-![thymed punch and thymed list](_static/screenshots/cli.svg)
+![thymed punch and thymed list](_static/screenshots/cli.png)
 
 ```{eval-rst}
 .. click:: thymed.__main__:main
