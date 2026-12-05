@@ -62,7 +62,8 @@ def default_code() -> Any:
             "Looks like you haven't set a default ChargeCode, "
             "or the code provided isn't in the database somehow. "
             "Try providing the specific code you want to punch in, "
-            "or set the default code for future with: `thymed set default <id>`"
+            "or set a default code in the TUI's Settings (`thymed tui`, then F12) "
+            "or as `default` under `[database]` in ~/.thymed/config.toml."
         )
         console.print(
             Panel(

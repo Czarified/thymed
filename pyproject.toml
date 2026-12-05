@@ -30,7 +30,6 @@ Changelog = "https://github.com/czarified/thymed/releases"
 
 [project.scripts]
 thymed = "thymed.__main__:main"
-punch = "thymed.__main__:punch_default"
 
 [tool.poetry]
 # Keep tool.poetry for poetry specific configurations if any
