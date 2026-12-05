@@ -1,8 +1,8 @@
 """Tests for the Thymed TUI."""
 
+import shutil
 import sys
 from datetime import date, datetime, timedelta
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -73,6 +73,15 @@ def tui_isolated_env(tmp_path):
     thymed._JOURNAL = orig_journal
 
 
+@pytest.fixture
+def export_dir(tmp_path):
+    """A temporary folder for report exports, deleted after the test."""
+    folder = tmp_path / "exports"
+    folder.mkdir()
+    yield folder
+    shutil.rmtree(folder, ignore_errors=True)
+
+
 @pytest.mark.asyncio
 async def test_exhaustive_thymer_logic(tui_isolated_env):
     """Hit 100% of thymer.py logic."""
@@ -97,7 +106,7 @@ async def test_exhaustive_thymer_logic(tui_isolated_env):
         thingy.on_button_pressed(Button.Pressed(thingy.query_one("#remove", Button)))
 
 
-def test_exhaustive_core_hits(tui_isolated_env):
+def test_exhaustive_core_hits(tui_isolated_env, export_dir):
     """Hit 100% of __init__.py and __main__.py."""
     from click.testing import CliRunner
 
@@ -114,7 +123,10 @@ def test_exhaustive_core_hits(tui_isolated_env):
 
     tc = TimeCard(charge_id)
     rep = tc.general_report(datetime(2000, 1, 1), datetime(2100, 1, 1))
-    tc.to_excel(rep, Path("."))
+    # Export into a temporary folder, never the working directory.
+    report = tc.to_excel(rep, export_dir)
+    assert report == export_dir / "C_report.xlsx"
+    assert report.exists()
     tc.weekly_report()
     tc.pay_period_report()
     tc.monthly_report()
