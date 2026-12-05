@@ -16,6 +16,7 @@ import asyncio
 import json
 import os
 import random
+import re
 import shutil
 import sys
 import tempfile
@@ -25,6 +26,8 @@ from pathlib import Path
 
 OUT = Path(__file__).resolve().parents[1] / "_static" / "screenshots"
 SIZE = (140, 40)
+MENU_HEIGHT = 50
+SETTLE = 1.0  # seconds to let fades finish before each shot
 THEME = "tokyo-night"
 
 CODES = {
@@ -138,24 +141,36 @@ async def shoot() -> None:
     """Drive the TUI and save a screenshot of each applet."""
     from textual.widgets import Input, SelectionList
 
-    from thymed.tui import ThymedApp
+    from thymed.tui import Journal, ThymedApp
 
     OUT.mkdir(parents=True, exist_ok=True)
     app = ThymedApp()
 
     async with app.run_test(size=SIZE) as pilot:
 
-        async def save(name: str) -> None:
-            await pilot.pause(0.5)
-            app.save_screenshot(filename=f"{name}.svg", path=str(OUT))
-            print(f"  wrote {name}.svg")
+        async def settle() -> None:
+            # Every widget fades colors over 500ms and the menu slides in,
+            # so wait for those to finish or the shot catches a mid-fade.
+            await pilot.wait_for_scheduled_animations()
+            await pilot.pause(SETTLE)
 
+        async def save(name: str) -> None:
+            await settle()
+            path = OUT / f"{name}.svg"
+            app.save_screenshot(filename=path.name, path=str(OUT))
+            polish_svg(path)
+            print(f"  wrote {path.name}")
+
+        # The menu needs a taller terminal to show every button.
+        await pilot.resize_terminal(SIZE[0], MENU_HEIGHT)
         await pilot.press("m")
         await save("menu")
         await pilot.press("m")
+        await pilot.resize_terminal(*SIZE)
+        await settle()
 
         await pilot.press("f1")
-        await pilot.pause()
+        await settle()
         app.query_one("#chargecode", Input).value = DEFAULT
         await save("punch")
 
@@ -164,19 +179,20 @@ async def shoot() -> None:
 
         await pilot.press("f3")
         await save("journal")
-        await pilot.click("#journal_summary")
+        # Open Summary directly: a click would leave the button hovered.
+        app.query_one(Journal).show_summary()
         await save("journal-summary")
         await pilot.press("escape")
 
         await pilot.press("f4")
-        await pilot.pause()
+        await settle()
         codes = app.query_one("#report_codes", SelectionList)
         for id in ("1010", "3300", "4120", "5005"):
             codes.select(id)
         await save("reporting")
 
         await pilot.press("f12")
-        await pilot.pause()
+        await settle()
         # Show tidy home-relative paths instead of the temp folder.
         for field, name in (
             ("#setting_data", "thymed_punches.dat"),
@@ -185,6 +201,66 @@ async def shoot() -> None:
         ):
             app.query_one(field, Input).value = f"~/.thymed/{name}"
         await save("settings")
+
+
+# Rich's SVG geometry (see rich.console.Console.export_svg): text sits on
+# a baseline CHAR_HEIGHT below the top of its row, which is LINE_HEIGHT tall.
+CHAR_HEIGHT = 20
+LINE_HEIGHT = CHAR_HEIGHT * 1.22
+BLOCKS = {"█": (0.0, 1.0), "▌": (0.0, 0.5), "▐": (0.5, 1.0)}
+TEXT = re.compile(
+    r'<text class="(?P<cls>[^"]+)" x="(?P<x>[\d.]+)" y="(?P<y>[\d.]+)" '
+    r'textLength="(?P<w>[\d.]+)"(?P<rest>[^>]*)>(?P<body>[^<]*)</text>'
+)
+# One terminal cell of text: an escaped entity or a single character.
+CELL = re.compile(r"&#?\w+;|.")
+
+
+def polish_svg(path: Path) -> None:
+    """Draw block characters as solid rectangles.
+
+    Browsers render the full-block glyph slightly narrower than its cell,
+    which leaves hairline seams through bar charts. Rectangles don't.
+    """
+    svg = path.read_text()
+    fills = dict(re.findall(r"\.([\w-]+) \{ fill: (#[0-9a-fA-F]+)", svg))
+
+    def to_rects(m: re.Match[str]) -> str:
+        fill = fills.get(m["cls"])
+        cells = CELL.findall(m["body"])
+        if fill is None or not any(c in BLOCKS for c in cells):
+            return m[0]
+        cell = float(m["w"]) / len(cells)
+        top = float(m["y"]) - CHAR_HEIGHT + 1.5
+        # Merge touching blocks into one span each, so no seams are left
+        # between neighbouring rectangles either.
+        spans: list[list[float]] = []
+        for i, char in enumerate(cells):
+            if char not in BLOCKS:
+                continue
+            left, right = (i + edge for edge in BLOCKS[char])
+            if spans and spans[-1][1] == left:
+                spans[-1][1] = right
+            else:
+                spans.append([left, right])
+        x0 = float(m["x"])
+        rects = "".join(
+            f'<rect fill="{fill}" x="{x0 + cell * left:.2f}" y="{top:.2f}" '
+            f'width="{cell * (right - left):.2f}" '
+            f'height="{LINE_HEIGHT + 0.25:.2f}" shape-rendering="crispEdges"/>'
+            for left, right in spans
+        )
+        rest = "".join("&#160;" if c in BLOCKS else c for c in cells)
+        if not rest.replace("&#160;", ""):
+            return rects
+        return (
+            f'{rects}<text class="{m["cls"]}" x="{m["x"]}" y="{m["y"]}" '
+            f'textLength="{m["w"]}"{m["rest"]}>{rest}</text>'
+        )
+
+    svg = TEXT.sub(to_rects, svg)
+    # Match the repo's trailing-whitespace pre-commit hook.
+    path.write_text("\n".join(line.rstrip() for line in svg.splitlines()) + "\n")
 
 
 def shoot_cli() -> None:
@@ -205,6 +281,7 @@ def shoot_cli() -> None:
     finally:
         cli.Console = original
     console.save_svg(str(OUT / "cli.svg"), title="thymed")
+    polish_svg(OUT / "cli.svg")
     print("  wrote cli.svg")
 
 
