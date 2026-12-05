@@ -411,7 +411,7 @@ Journal .journal-dur {
     margin-right: 2;
 }
 
-JournalSummary {
+JournalSummary, JournalConflicts, Confirm {
     align: center middle;
 }
 
@@ -438,4 +438,42 @@ JournalSummary {
 
 #journal_summary_close {
     margin: 1 0;
+}
+
+.journal-dialog {
+    width: 80%;
+    max-width: 90;
+    height: auto;
+    max-height: 80%;
+    padding: 0 1;
+    border: thick $background 50%;
+    background: $surface;
+}
+
+.journal-dialog .journal-title {
+    color: mediumspringgreen;
+    text-style: bold;
+    margin: 1 0 0 0;
+}
+
+.journal-dialog .journal-question {
+    margin: 1 0;
+}
+
+#journal_conflicts_table {
+    height: auto;
+    max-height: 20;
+}
+
+#journal_conflicts_close {
+    margin: 1 0;
+}
+
+.journal-dialog-buttons {
+    height: 1;
+    margin: 0 0 1 0;
+}
+
+.journal-dialog-buttons Button {
+    margin-right: 2;
 }

@@ -34,6 +34,7 @@ def tui_isolated_env(tmp_path):
     orig_data = thymed._DATA
     orig_charges = thymed._CHARGES
     orig_config = thymed._CONFIG
+    orig_journal = thymed._JOURNAL
 
     # Update mutable dict - THIS IS THE KEY
     thymed.__OPTIONS.clear()
@@ -52,6 +53,8 @@ def tui_isolated_env(tmp_path):
     thymed._CHARGES = charges_file
     # Settings changed from the TUI must never touch the real config.
     thymed._CONFIG = config_file
+    # Journal pages too.
+    thymed._JOURNAL = mock_dir / "journal.json"
 
     # Also update __main__ if it's imported
     if "thymed.__main__" in sys.modules:
@@ -67,6 +70,7 @@ def tui_isolated_env(tmp_path):
     thymed._DATA = orig_data
     thymed._CHARGES = orig_charges
     thymed._CONFIG = orig_config
+    thymed._JOURNAL = orig_journal
 
 
 @pytest.mark.asyncio
@@ -379,6 +383,8 @@ async def test_journal_submit_logs_rows(tui_isolated_env):
     async with app.run_test() as pilot:
         journal = await _launch_journal(app, pilot)
         journal.query_one("#journal_date", Input).value = "2026-11-02"
+        # Changing the date loads that day's page; let it land first.
+        await pilot.pause()
         journal.query_one("#journal_in_0", Input).value = "0800"
         rows = [("101", "1000"), ("202", "11:30"), (None, "1215"), ("101", "1500")]
         for row, (code, out) in enumerate(rows):
@@ -403,10 +409,21 @@ async def test_journal_submit_logs_rows(tui_isolated_env):
         )
         assert len(beta.times[-1]) == 1 and beta.is_active
 
-        # The form clears, but keeps the date.
-        assert journal.query_one("#journal_out_0", Input).value == ""
-        assert journal.query_one("#journal_code_0", Select).value is Select.NULL
-        assert journal.query_one("#journal_date", Input).value == "2026-11-02"
+        # The page stays, and now knows its rows are in the database.
+        assert journal.query_one("#journal_out_0", Input).value == "1000"
+        assert journal.query_one("#journal_code_0", Select).value == "101"
+        assert journal.origins[0] == (
+            "101",
+            day.replace(hour=8).isoformat(),
+            day.replace(hour=10).isoformat(),
+        )
+        assert journal.origins[2] is None
+
+        # Submitting again writes nothing new.
+        journal.submit()
+        await pilot.pause()
+        assert len(thymed.get_code(101).times) == 2
+        assert len(thymed.get_code(202).times) == 2
 
 
 @pytest.mark.asyncio
@@ -589,6 +606,301 @@ async def test_journal_summary_modal(tui_isolated_env):
         await pilot.click("#journal_summary_close")
         await pilot.pause()
         assert not isinstance(app.screen, JournalSummary)
+
+
+async def _open_day(journal, pilot, day):
+    """Switch the Journal to ``day`` and let the page load."""
+    journal.query_one("#journal_date", Input).value = day.isoformat()
+    await pilot.pause()
+
+
+def _grid(journal):
+    """``(code, tag, out)`` for every non-blank row, plus the start time."""
+    from textual.widgets import Select
+
+    rows = []
+    for row in range(journal.rows):
+        code = journal.query_one(f"#journal_code_{row}", Select).value
+        tag = journal.query_one(f"#journal_tag_{row}", Input).value
+        out = journal.query_one(f"#journal_out_{row}", Input).value
+        if code is not Select.NULL or tag or out:
+            rows.append((None if code is Select.NULL else code, tag, out))
+    return journal.query_one("#journal_in_0", Input).value, rows
+
+
+JDAY = date(2026, 11, 2)
+
+
+def _jat(hour, minute=0):
+    return datetime(JDAY.year, JDAY.month, JDAY.day, hour, minute)
+
+
+@pytest.mark.asyncio
+async def test_journal_autosaves_and_reloads(tui_isolated_env):
+    """Pages save as you type and come back with their date."""
+    import json
+
+    from textual.widgets import Select
+
+    from thymed import journal as pages
+
+    _journal_codes()
+    app = ThymedApp()
+    async with app.run_test(size=(140, 50)) as pilot:
+        journal = await _launch_journal(app, pilot)
+        # Opening today with nothing logged writes nothing.
+        assert not thymed._JOURNAL.exists()
+
+        await _open_day(journal, pilot, JDAY)
+        journal.query_one("#journal_in_0", Input).value = "0800"
+        journal.query_one("#journal_code_0", Select).value = "101"
+        journal.query_one("#journal_tag_0", Input).value = "standup"
+        journal.query_one("#journal_out_0", Input).value = "0930"
+        await pilot.pause(0.8)
+
+        saved = json.loads(thymed._JOURNAL.read_text())
+        assert saved[JDAY.isoformat()]["rows"][0]["tag"] == "standup"
+
+        # Another day doesn't inherit this one.
+        await pilot.click("#journal_next")
+        await pilot.pause()
+        assert _grid(journal) == ("", [])
+        journal.query_one("#journal_in_0", Input).value = "0700"
+        await pilot.pause()
+
+        # Leaving the applet saves immediately, without waiting.
+        await app.action_launch_settings()
+        await pilot.pause()
+        assert pages.load_page(date(2026, 11, 3)).start == "0700"
+
+        journal = await _launch_journal(app, pilot)
+        await _open_day(journal, pilot, JDAY)
+        assert _grid(journal) == ("0800", [("101", "standup", "0930")])
+        await pilot.click("#journal_prev")
+        await pilot.pause()
+        assert _grid(journal) == ("", [])
+
+        # Typing half a date doesn't load anything.
+        journal.query_one("#journal_date", Input).value = "2026-11-0"
+        await pilot.pause()
+        assert journal.day == date(2026, 11, 1)
+
+
+@pytest.mark.asyncio
+async def test_journal_long_page_adds_rows(tui_isolated_env):
+    """A saved page longer than the grid gets the rows it needs."""
+    from thymed import journal as pages
+    from thymed.tui import JOURNAL_ROWS
+
+    rows = [
+        pages.JournalRow(None, out=f"{8 + i:02d}00") for i in range(JOURNAL_ROWS + 2)
+    ]
+    pages.save_page(pages.JournalPage(JDAY, "0700", rows))
+    app = ThymedApp()
+    async with app.run_test(size=(140, 50)) as pilot:
+        journal = await _launch_journal(app, pilot)
+        await _open_day(journal, pilot, JDAY)
+        assert journal.rows == JOURNAL_ROWS + 2
+        assert _grid(journal)[1][-1] == (None, "", "1900")
+
+
+@pytest.mark.asyncio
+async def test_journal_built_from_database(tui_isolated_env):
+    """A day without a page is built from punches; Submit syncs, not duplicates."""
+    from textual.widgets import Static
+
+    _journal_codes()
+    alpha = thymed.get_code(101)
+    alpha.times = [(_jat(8), _jat(10))]
+    alpha.write_json()
+    beta = thymed.get_code(202)
+    beta.times = [(_jat(10, 30), _jat(12))]
+    beta.write_json()
+
+    app = ThymedApp()
+    async with app.run_test(size=(140, 50)) as pilot:
+        journal = await _launch_journal(app, pilot)
+        await _open_day(journal, pilot, JDAY)
+        assert _grid(journal) == (
+            "08:00",
+            [("101", "", "10:00"), (None, "", "10:30"), ("202", "", "12:00")],
+        )
+        assert str(journal.query_one("#journal_total", Static).content) == "3.50 h"
+        await pilot.pause(0.8)
+        # Just looking doesn't save a page.
+        assert not thymed._JOURNAL.exists()
+
+        journal.submit()
+        await pilot.pause()
+        assert thymed.get_code(101).times == [(_jat(8), _jat(10))]
+        assert thymed.get_code(202).times == [(_jat(10, 30), _jat(12))]
+
+        # Editing a row replaces its punch.
+        journal.query_one("#journal_out_2", Input).value = "1215"
+        await pilot.pause()
+        journal.submit()
+        await pilot.pause()
+        assert thymed.get_code(202).times == [(_jat(10, 30), _jat(12, 15))]
+        assert journal.query_one("#journal_rebuild").display is False
+
+
+@pytest.mark.asyncio
+async def test_journal_overlaps_lock_the_day(tui_isolated_env):
+    """Overlapping punches show a read-only list and block Submit."""
+    from textual.widgets import Button, DataTable, Select
+
+    from thymed.tui import JournalConflicts
+
+    _journal_codes()
+    alpha = thymed.get_code(101)
+    alpha.times = [(_jat(8), _jat(10))]
+    alpha.write_json()
+    beta = thymed.get_code(202)
+    beta.times = [(_jat(9), _jat(11))]
+    beta.write_json()
+
+    app = ThymedApp()
+    async with app.run_test(size=(140, 50)) as pilot:
+        journal = await _launch_journal(app, pilot)
+        await _open_day(journal, pilot, JDAY)
+        assert isinstance(app.screen, JournalConflicts)
+        table = app.screen.query_one(DataTable)
+        assert table.row_count == 2
+        assert str(table.get_row_at(1)[4]) == "overlap"
+        await pilot.click("#journal_conflicts_close")
+        await pilot.pause()
+
+        assert journal.locked
+        assert journal.query_one("#journal_submit", Button).disabled
+        journal.query_one("#journal_in_0", Input).value = "0700"
+        journal.query_one("#journal_code_0", Select).value = "101"
+        journal.query_one("#journal_out_0", Input).value = "0730"
+        await pilot.pause(0.8)
+        journal.submit()
+        await pilot.pause()
+        # Nothing saved, nothing logged.
+        assert not thymed._JOURNAL.exists()
+        assert thymed.get_code(101).times == [(_jat(8), _jat(10))]
+
+        # Moving to another day unlocks.
+        await pilot.click("#journal_next")
+        await pilot.pause()
+        assert not journal.locked
+        assert not journal.query_one("#journal_submit", Button).disabled
+
+
+@pytest.mark.asyncio
+async def test_journal_rebuild_and_clear(tui_isolated_env):
+    """Extra punches offer Rebuild; Clear forgets the page, not the punches."""
+    from textual.widgets import Button, Select
+
+    from thymed import journal as pages
+    from thymed.tui import Confirm
+
+    _journal_codes()
+    app = ThymedApp()
+    async with app.run_test(size=(140, 50)) as pilot:
+        journal = await _launch_journal(app, pilot)
+        await _open_day(journal, pilot, JDAY)
+        journal.query_one("#journal_in_0", Input).value = "0800"
+        journal.query_one("#journal_code_0", Select).value = "101"
+        journal.query_one("#journal_tag_0", Input).value = "keep?"
+        journal.query_one("#journal_out_0", Input).value = "0900"
+        await pilot.pause()
+        journal.submit()
+        await pilot.pause()
+
+        # Punch from the CLI after the page was saved.
+        beta = thymed.get_code(202)
+        beta.times = [(_jat(13), _jat(14))]
+        beta.write_json()
+
+        await pilot.click("#journal_next")
+        await pilot.pause()
+        await pilot.click("#journal_prev")
+        await pilot.pause()
+        # The saved page wins, but Rebuild is offered.
+        assert _grid(journal) == ("0800", [("101", "keep?", "0900")])
+        rebuild = journal.query_one("#journal_rebuild", Button)
+        assert rebuild.display
+
+        # Saying no changes nothing.
+        await pilot.click("#journal_rebuild")
+        await pilot.pause()
+        assert isinstance(app.screen, Confirm)
+        await pilot.press("escape")
+        await pilot.pause()
+        assert _grid(journal)[1][0][1] == "keep?"
+
+        await pilot.click("#journal_rebuild")
+        await pilot.pause()
+        await pilot.click("#confirm_yes")
+        await pilot.pause()
+        assert _grid(journal) == (
+            "08:00",
+            [("101", "", "09:00"), (None, "", "13:00"), ("202", "", "14:00")],
+        )
+        assert not rebuild.display
+        assert pages.load_page(JDAY) is None
+
+        # Clearing rows that came from the database asks first.
+        await pilot.click("#journal_clear")
+        await pilot.pause()
+        assert isinstance(app.screen, Confirm)
+        await pilot.click("#confirm_no")
+        await pilot.pause()
+        assert _grid(journal)[0] == "08:00"
+
+        await pilot.click("#journal_clear")
+        await pilot.pause()
+        await pilot.click("#confirm_yes")
+        await pilot.pause()
+        assert _grid(journal) == ("", [])
+        assert journal.origins == [None] * journal.rows
+        assert thymed.get_code(101).times == [(_jat(8), _jat(9))]
+        # The punches are still there, so Rebuild can bring them back.
+        assert rebuild.display
+
+
+@pytest.mark.asyncio
+async def test_journal_deleted_code_and_bad_file(tui_isolated_env):
+    """Rows on deleted Codes still show; a corrupt file is reported, not replaced."""
+    from textual.widgets import Select, Static
+
+    from thymed import journal as pages
+
+    _journal_codes()
+    pages.save_page(
+        pages.JournalPage(JDAY, "0800", [pages.JournalRow("999", out="0900")])
+    )
+    app = ThymedApp()
+    async with app.run_test(size=(140, 50)) as pilot:
+        journal = await _launch_journal(app, pilot)
+        await _open_day(journal, pilot, JDAY)
+        assert journal.query_one("#journal_code_0", Select).value == "999"
+        assert str(journal.query_one("#journal_name_0", Static).content) == "(deleted)"
+        journal.submit()
+        await pilot.pause()
+        assert thymed.get_code(101).times == []
+
+        # The next day has no deleted Code, so its dropdown is back to normal.
+        await pilot.click("#journal_next")
+        await pilot.pause()
+        assert 0 not in journal.placeholders
+
+        thymed._JOURNAL.write_text("{oops")
+        await pilot.click("#journal_prev")
+        await pilot.pause()
+        journal.query_one("#journal_in_0", Input).value = "0600"
+        await pilot.pause(0.8)
+        assert thymed._JOURNAL.read_text() == "{oops"
+
+        # A whole date that isn't the page shown can't be submitted.
+        journal.query_one("#journal_date", Input).value = "2026-1-5"
+        await pilot.pause()
+        journal.submit()
+        await pilot.pause()
+        assert thymed.get_code(101).times == []
 
 
 def _report_codes():

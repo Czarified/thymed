@@ -30,6 +30,7 @@ if not __DIR.exists():
     __CONFIG.touch()
     PUNCHFILE = Path(__DIR / "thymed_punches.dat")
     CHARGEFILE = Path(__DIR / "thymed_codes.json")
+    JOURNALFILE = Path(__DIR / "thymed_journal.json")
     default_config = f"""
         title = "Thymed Config"
 
@@ -39,6 +40,9 @@ if not __DIR.exists():
 
         # Where all charge code objects are recorded
         charges = "{CHARGEFILE.as_posix()}"
+
+        # Where saved Journal pages are kept
+        journal = "{JOURNALFILE.as_posix()}"
 
         # The default charge code
         default = 0
@@ -59,6 +63,11 @@ _CONFIG = __CONFIG
 # Controlled in the CONFIG file, and therefore customizable by user
 _DATA = Path(__OPTIONS["database"]["data"])
 _CHARGES = Path(__OPTIONS["database"]["charges"])
+# Saved Journal pages. Older configs have no entry, so fall back to the
+# Thymed folder. The file is only created when a page is first saved.
+_JOURNAL = Path(
+    __OPTIONS["database"].get("journal", (__DIR / "thymed_journal.json").as_posix())
+)
 
 # If the datafiles don't exist, we need to make them
 if not _DATA.exists():
@@ -522,6 +531,25 @@ def set_charges_file(path: str | Path) -> Path:
     new = _prepare_json_file(path)
     _CHARGES = new
     set_setting("database", "charges", new.as_posix())
+    return new
+
+
+def set_journal_file(path: str | Path) -> Path:
+    """Switch the file Journal pages are saved to.
+
+    The file is created if it does not exist. The running module and
+    the config file are both updated.
+
+    Args:
+        path: Location of the new Journal file.
+
+    Returns:
+        The resolved path now in use.
+    """
+    global _JOURNAL
+    new = _prepare_json_file(path)
+    _JOURNAL = new
+    set_setting("database", "journal", new.as_posix())
     return new
 
 
