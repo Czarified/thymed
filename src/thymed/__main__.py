@@ -35,7 +35,7 @@ def main() -> None:  # pragma: no cover
 
 
 @main.command()
-def hello():
+def hello() -> None:
     """See information about Thymed."""
     console = Console()
     console.print("Hello World!\n")
@@ -77,7 +77,7 @@ def default_code() -> Any:
 
 @main.command()
 @click.argument("id", nargs=-1)
-def punch(id) -> None:
+def punch(id: tuple[str, ...]) -> None:
     """Punch a ChargeCode.
 
     Punch the ChargeCode id provided.
@@ -91,15 +91,13 @@ def punch(id) -> None:
     # Manually check some argument variables...
     if len(id) > 1:  # pragma: no cover
         raise NotImplementedError
-    elif len(id) == 1:
-        id = id[0]
 
     console = Console()
     console.print("[spring_green3 italic]Thymed.[/]\n")
-    if not id:
+    if not id or not id[0]:
         code = default_code()
     else:
-        code = thymed.get_code(int(id))
+        code = thymed.get_code(int(id[0]))
     if code is None:
         # code is None if the default code was not found, nor was it provided
         console.print("No code to punch, so exiting...")
@@ -113,7 +111,7 @@ def punch(id) -> None:
 
 
 @main.command()
-def create():
+def create() -> None:
     """Create a new ChargeCode.
 
     Create a new ChargeCode object with the given id.
@@ -139,7 +137,7 @@ def create():
 
 
 @main.command()
-def list():
+def list() -> None:
     """List out all the available charge codes."""
     with open(thymed._CHARGES) as f:
         try:
@@ -167,7 +165,7 @@ def list():
 
 
 @main.command()
-def tui():
+def tui() -> None:
     """Launch the TUI.
 
     This command launches the Text User Interface (TUI).

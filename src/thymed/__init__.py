@@ -107,7 +107,7 @@ class ChargeCode:
     description: str
     id: int
 
-    times: list[tuple[dt.datetime, dt.datetime]] = field(default_factory=list)
+    times: list[tuple[dt.datetime, ...]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         """Stuff to do right after instantiation.
@@ -138,7 +138,7 @@ class ChargeCode:
             raise e
 
     @property
-    def is_active(self) -> Any:
+    def is_active(self) -> bool | None:
         """The charge code is active if it has been activated, but not closed."""
         # If the last item in the times list has only 1 entry,
         # we assume the code is still active.
@@ -328,7 +328,7 @@ class TimeCard:
 # Functions
 
 
-def object_decoder(obj) -> Any:
+def object_decoder(obj: dict[str, Any]) -> ChargeCode | dict[str, Any]:
     """Decoder hook for the ChargeCode class."""
     if "__type__" in obj and obj["__type__"] == "ChargeCode":
         return ChargeCode(obj["name"], obj["description"], obj["id"])
@@ -418,7 +418,7 @@ def delete_charge(id: str = "99999999") -> None:
 # Settings / configuration helpers
 
 
-def get_options() -> dict:
+def get_options() -> dict[str, Any]:
     """Return the live configuration dictionary.
 
     This is the same object as the module-level options, so mutating

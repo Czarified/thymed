@@ -46,7 +46,7 @@ for code in codes:
 class TimeDisplay(Static):
     """A widget to display elapsed time."""
 
-    start_time = reactive(monotonic)
+    start_time: reactive[float] = reactive(monotonic)
     time = reactive(0.0)
     total = reactive(0.0)
     name = reactive("name")
@@ -130,7 +130,7 @@ class Thingy(Static):
         if button_id == "add":
             name = self.query_one(ReactiveTitle).name
             new_stopwatch = Stopwatch()
-            new_stopwatch.name = name
+            new_stopwatch.name = name or ""
             self.app.query_one("#timers").mount(new_stopwatch)
             new_stopwatch.scroll_visible()
         elif button_id == "remove":
@@ -149,7 +149,6 @@ class Thingy(Static):
 class HomePane(Container):
     """A view of Thymed ChargeCodes, and buttons to add timers."""
 
-    @no_type_check
     def compose(self) -> ComposeResult:
         """Compose."""
         self.name_widget = Static("Thymed.\n")
@@ -166,7 +165,7 @@ class HomePane(Container):
         self.name_widget.styles.color = "springgreen"
 
 
-class Thymer(App):
+class Thymer(App[None]):
     """A Textual app to manage timers!!"""
 
     CSS_PATH = "thymer.tcss"
@@ -189,15 +188,11 @@ class Thymer(App):
         table.add_rows(ROWS[1:])
         table.cursor_type = "row"
 
-    def on_data_table_row_selected(self, event: DataTable.RowSelected):
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
         """Grab the selected ChargeCode."""
         data = event.data_table.get_row(event.row_key)
         self.query_one("#hometitle", ReactiveTitle).name = str(data[1])
         self.query_one("#hometitle", ReactiveTitle).sub = str(data[2])
-
-    def action_toggle_dark(self) -> None:
-        """An action to toggle dark mode."""
-        self.dark = not self.dark
 
     def action_exit(self) -> None:
         """Exits the app."""

@@ -1,6 +1,8 @@
 """Tests for Thymed settings helpers and the Settings applet."""
 
 import json
+from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 import toml
@@ -11,7 +13,7 @@ from thymed.tui import Settings, ThymedApp
 
 
 @pytest.fixture
-def settings_env(tmp_path):
+def settings_env(tmp_path: Path) -> Iterator[Path]:
     """Point Thymed at throwaway data and config files."""
     data_file = tmp_path / "data.dat"
     charges_file = tmp_path / "charges.json"
@@ -56,7 +58,7 @@ def settings_env(tmp_path):
     thymed._DATA, thymed._CHARGES, thymed._CONFIG, thymed._JOURNAL = orig
 
 
-def test_set_data_file_creates_and_persists(settings_env):
+def test_set_data_file_creates_and_persists(settings_env: Path) -> None:
     """A new punch file is created and saved to the config."""
     new = settings_env / "sub" / "punches.json"
     result = thymed.set_data_file(new)
@@ -68,7 +70,7 @@ def test_set_data_file_creates_and_persists(settings_env):
     assert saved["database"]["data"] == new.resolve().as_posix()
 
 
-def test_set_charges_file_rejects_bad_data(settings_env):
+def test_set_charges_file_rejects_bad_data(settings_env: Path) -> None:
     """Invalid JSON or non-dict content is refused and nothing changes."""
     bad = settings_env / "bad.json"
     bad.write_text("not json")
@@ -85,7 +87,7 @@ def test_set_charges_file_rejects_bad_data(settings_env):
     assert thymed._CHARGES == before
 
 
-def test_write_json_follows_current_data_file(settings_env):
+def test_write_json_follows_current_data_file(settings_env: Path) -> None:
     """write_json uses the data file configured at call time."""
     new = thymed.set_data_file(settings_env / "other.dat")
     code = thymed.ChargeCode("Five", "D", 5)
@@ -95,7 +97,7 @@ def test_write_json_follows_current_data_file(settings_env):
     assert "5" in json.loads(new.read_text())
 
 
-def test_default_code_and_generic_settings(settings_env):
+def test_default_code_and_generic_settings(settings_env: Path) -> None:
     """Default code and arbitrary settings round-trip through the config."""
     thymed.set_default_code(5)
     thymed.set_setting("tui", "theme", "nord")
@@ -108,7 +110,7 @@ def test_default_code_and_generic_settings(settings_env):
 
 
 @pytest.mark.asyncio
-async def test_settings_applet(settings_env):
+async def test_settings_applet(settings_env: Path) -> None:
     """Drive the Settings applet end to end."""
     app = ThymedApp()
     async with app.run_test() as pilot:

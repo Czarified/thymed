@@ -2,6 +2,7 @@
 
 import datetime as dt
 import json
+from pathlib import Path
 
 import pytest
 
@@ -9,7 +10,9 @@ import thymed
 
 
 @pytest.fixture
-def card_with_open_punch(tmp_path, monkeypatch):
+def card_with_open_punch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> thymed.TimeCard:
     """A ChargeCode with closed punches plus one still-open punch."""
     t0 = dt.datetime(2026, 11, 10, 8, 0)
     times = [
@@ -41,7 +44,7 @@ def card_with_open_punch(tmp_path, monkeypatch):
     return thymed.TimeCard(42)
 
 
-def test_general_report_with_open_punch(card_with_open_punch):
+def test_general_report_with_open_punch(card_with_open_punch: thymed.TimeCard) -> None:
     """An open punch must not crash reporting, and doesn't count hours."""
     df = card_with_open_punch.general_report(
         dt.datetime(2026, 11, 1), dt.datetime(2026, 12, 1)

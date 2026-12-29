@@ -2,15 +2,21 @@
 
 import shutil
 import sys
+from collections.abc import Iterator
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from textual.pilot import Pilot
 from textual.widgets import Button, Input
 
 import thymed
 from thymed.thymer import Thymer
-from thymed.tui import ThymedApp
+from thymed.tui import Journal, ThymedApp
+
+
+TuiEnv = tuple[Path, Path, Path]
 
 
 # Global mocks
@@ -19,7 +25,7 @@ sys.modules["textual_plotext"] = MagicMock()
 
 
 @pytest.fixture
-def tui_isolated_env(tmp_path):
+def tui_isolated_env(tmp_path: Path) -> Iterator[TuiEnv]:
     """Isolated environment for TUI booster."""
     mock_dir = tmp_path / ".tui_ultimate_booster"
     mock_dir.mkdir()
@@ -56,12 +62,6 @@ def tui_isolated_env(tmp_path):
     # Journal pages too.
     thymed._JOURNAL = mock_dir / "journal.json"
 
-    # Also update __main__ if it's imported
-    if "thymed.__main__" in sys.modules:
-        main_mod = sys.modules["thymed.__main__"]
-        if hasattr(main_mod, "__OPTIONS"):
-            main_mod.__OPTIONS = thymed.__OPTIONS
-
     yield mock_dir, data_file, charges_file
 
     # Restore
@@ -74,7 +74,7 @@ def tui_isolated_env(tmp_path):
 
 
 @pytest.fixture
-def export_dir(tmp_path):
+def export_dir(tmp_path: Path) -> Iterator[Path]:
     """A temporary folder for report exports, deleted after the test."""
     folder = tmp_path / "exports"
     folder.mkdir()
@@ -83,13 +83,16 @@ def export_dir(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_exhaustive_thymer_logic(tui_isolated_env):
+async def test_exhaustive_thymer_logic(tui_isolated_env: TuiEnv) -> None:
     """Hit 100% of thymer.py logic."""
     from thymed.thymer import Stopwatch, Thingy, TimeDisplay
 
     app = Thymer()
     async with app.run_test() as pilot:
         await pilot.pause()
+        initial_theme = app.theme
+        await pilot.press("d")
+        assert app.theme != initial_theme
         td = app.query_one(TimeDisplay)
         td.watch_time(10.0)
         td.start()
@@ -106,7 +109,7 @@ async def test_exhaustive_thymer_logic(tui_isolated_env):
         thingy.on_button_pressed(Button.Pressed(thingy.query_one("#remove", Button)))
 
 
-def test_exhaustive_core_hits(tui_isolated_env, export_dir):
+def test_exhaustive_core_hits(tui_isolated_env: TuiEnv, export_dir: Path) -> None:
     """Hit 100% of __init__.py and __main__.py."""
     from click.testing import CliRunner
 
@@ -140,7 +143,7 @@ def test_exhaustive_core_hits(tui_isolated_env, export_dir):
     # Need to patch write_json to avoid default arg leak in main
     with patch("thymed.ChargeCode.write_json") as mock_write:
 
-        def fake_write(data=thymed._DATA, log=False):
+        def fake_write(data: Path = thymed._DATA, log: bool = False) -> None:
             # actually do the write to the patched path
             orig_write(c, data=thymed._DATA, log=log)
 
@@ -164,10 +167,10 @@ def test_exhaustive_core_hits(tui_isolated_env, export_dir):
 @pytest.mark.asyncio
 @patch("thymed.tui.Reporting.on_mount")
 async def test_tui_logic_booster_comprehensive(  # noqa: C901
-    mock_on_mount, tui_isolated_env
-):
+    mock_on_mount: MagicMock, tui_isolated_env: TuiEnv
+) -> None:
     """Hit logic in tui.py safely using direct method calls."""
-    from thymed.tui import PunchForm, Reporting, Version
+    from thymed.tui import ChargeManager, PunchForm, Reporting, Version
 
     # Isolated hits
     Version().render()
@@ -219,10 +222,10 @@ async def test_tui_logic_booster_comprehensive(  # noqa: C901
                 # Charge Manager Setup
                 await app.action_launch_chargecode()
                 await pilot.pause()
-                applet = app.query_one("ChargeManager")
-                applet.get_data()
+                manager = app.query_one(ChargeManager)
+                manager.get_data()
                 try:
-                    app.code_screen(Button.Pressed(applet.query_one("#add", Button)))
+                    app.code_screen(Button.Pressed(manager.query_one("#add", Button)))
                 except Exception:
                     pass
                 await pilot.pause()
@@ -250,7 +253,7 @@ async def test_tui_logic_booster_comprehensive(  # noqa: C901
 
                 try:
                     app.remove_screen(
-                        Button.Pressed(applet.query_one("#remove", Button))
+                        Button.Pressed(manager.query_one("#remove", Button))
                     )
                 except Exception:
                     pass
@@ -280,8 +283,7 @@ async def test_tui_logic_booster_comprehensive(  # noqa: C901
                 # Report Setup
                 await app.action_launch_report()
                 await pilot.pause()
-                applet = app.query_one(Reporting)
-                applet.refresh_report()
+                app.query_one(Reporting).refresh_report()
 
                 # Settings Setup
                 await app.action_launch_settings()
@@ -297,7 +299,7 @@ async def test_tui_logic_booster_comprehensive(  # noqa: C901
                 ]:
                     btn = Button(classes=f"option {opt}")
                     try:
-                        await app.action_toggle_sidebar()  # toggle for next opt
+                        app.action_toggle_sidebar()  # toggle for next opt
                         btn = Button(classes=f"option {opt}")
                         await app.option_buttons(Button.Pressed(btn))
                     except Exception:
@@ -307,22 +309,45 @@ async def test_tui_logic_booster_comprehensive(  # noqa: C901
             print(f"Exception during test: {e}")
 
 
-def _journal_codes():
+@pytest.mark.asyncio
+async def test_remove_requires_a_selected_code(tui_isolated_env: TuiEnv) -> None:
+    """A blank selection must never reach the deletion callback."""
+    from textual.widgets import Select
+
+    from thymed.tui import RemoveScreen
+
+    thymed.ChargeCode("Alpha", "First", 101).write_class()
+    app = ThymedApp()
+    async with app.run_test() as pilot:
+        screen = RemoveScreen()
+        results: list[list[str] | None] = []
+        await app.push_screen(screen, results.append)
+        submit = screen.query_one("#submit", Button)
+        screen.on_button_pressed(Button.Pressed(submit))
+        await pilot.pause()
+        assert app.screen is screen
+        assert results == []
+
+        screen.query_one("#charge_id", Select).value = "101"
+        screen.on_button_pressed(Button.Pressed(submit))
+        await pilot.pause()
+        assert results == [["101"]]
+
+
+def _journal_codes() -> None:
     """Create two ChargeCodes for the Journal tests."""
     thymed.ChargeCode("Alpha", "First", 101).write_class()
     thymed.ChargeCode("Beta", "Second", 202).write_class()
 
 
-async def _launch_journal(app, pilot):
+async def _launch_journal(app: ThymedApp, pilot: Pilot[None]) -> Journal:
     await app.action_launch_journal()
     await pilot.pause()
-    from thymed.tui import Journal
-
     return app.query_one(Journal)
 
 
 @pytest.mark.asyncio
-async def test_journal_chains_times_and_names(tui_isolated_env):
+async def test_journal_chains_times_and_names(tui_isolated_env: TuiEnv) -> None:
     """In times follow the Out above, and Names follow the selected Code."""
     from textual.widgets import Select, Static
 
@@ -338,7 +363,7 @@ async def test_journal_chains_times_and_names(tui_isolated_env):
         assert str(journal.query_one("#journal_in_1", Static).content) == "10:30"
         assert str(journal.query_one("#journal_in_2", Static).content) == "--:--"
 
-        def dur(row):
+        def dur(row: int) -> str:
             return str(journal.query_one(f"#journal_dur_{row}", Static).content)
 
         # No In time yet, so no duration.
@@ -367,7 +392,7 @@ async def test_journal_chains_times_and_names(tui_isolated_env):
 
 
 @pytest.mark.asyncio
-async def test_journal_submit_logs_rows(tui_isolated_env):
+async def test_journal_submit_logs_rows(tui_isolated_env: TuiEnv) -> None:
     """Submit writes each coded row and skips uncoded breaks."""
     from textual.widgets import Select
 
@@ -425,7 +450,7 @@ async def test_journal_submit_logs_rows(tui_isolated_env):
 
 
 @pytest.mark.asyncio
-async def test_journal_validation(tui_isolated_env):
+async def test_journal_validation(tui_isolated_env: TuiEnv) -> None:
     """Bad rows are rejected and nothing is written."""
     from textual.widgets import Select
 
@@ -462,7 +487,7 @@ async def test_journal_validation(tui_isolated_env):
 
 
 @pytest.mark.asyncio
-async def test_journal_date_buttons(tui_isolated_env):
+async def test_journal_date_buttons(tui_isolated_env: TuiEnv) -> None:
     """The arrows move the date a day at a time; Today resets it."""
     from datetime import date
 
@@ -490,9 +515,11 @@ async def test_journal_date_buttons(tui_isolated_env):
 
 
 @pytest.mark.asyncio
-async def test_journal_replaces_entry_form(tui_isolated_env):
+async def test_journal_replaces_entry_form(tui_isolated_env: TuiEnv) -> None:
     """The Journal sits on F3 and in the menu; the Entry Form is gone."""
-    from thymed.tui import InfoPane, Journal, PunchForm, Sidebar
+    from textual.binding import Binding
+
+    from thymed.tui import InfoPane, PunchForm, Sidebar
 
     app = ThymedApp()
     async with app.run_test(size=(140, 50)) as pilot:
@@ -504,7 +531,12 @@ async def test_journal_replaces_entry_form(tui_isolated_env):
             "Journal",
             "Settings",
         ]
-        keys = {binding[0]: binding[1] for binding in app.BINDINGS[:-1]}
+        keys = {}
+        for binding in app.BINDINGS:
+            if isinstance(binding, Binding):
+                keys[binding.key] = binding.action
+            else:
+                keys[binding[0]] = binding[1]
         assert keys["f3"] == "launch_journal"
         assert "f5" not in keys
         assert "launch_entry" not in keys.values()
@@ -521,12 +553,12 @@ async def test_journal_replaces_entry_form(tui_isolated_env):
         app.action_toggle_sidebar()
         await pilot.pause()
         app.query_one(".option.journal", Button).press()
-        await pilot.pause()
+        await pilot.wait_for_scheduled_animations()
         assert app.query(Journal)
 
 
 @pytest.mark.asyncio
-async def test_journal_add_row_and_totals(tui_isolated_env):
+async def test_journal_add_row_and_totals(tui_isolated_env: TuiEnv) -> None:
     """Add Row extends the grid; the total skips rows without a Code."""
     from textual.widgets import Select, Static
 
@@ -537,7 +569,7 @@ async def test_journal_add_row_and_totals(tui_isolated_env):
     async with app.run_test(size=(140, 50)) as pilot:
         journal = await _launch_journal(app, pilot)
 
-        def total():
+        def total() -> str:
             return str(journal.query_one("#journal_total", Static).content)
 
         assert total() == "0.00 h"
@@ -576,7 +608,7 @@ async def test_journal_add_row_and_totals(tui_isolated_env):
 
 
 @pytest.mark.asyncio
-async def test_journal_code_dropdown(tui_isolated_env):
+async def test_journal_code_dropdown(tui_isolated_env: TuiEnv) -> None:
     """The dropdown lists Code and Name; the picked cell shows just the Code."""
     from textual.widgets import Select
     from textual.widgets._select import SelectCurrent, SelectOverlay
@@ -599,7 +631,7 @@ async def test_journal_code_dropdown(tui_isolated_env):
 
 
 @pytest.mark.asyncio
-async def test_journal_summary_modal(tui_isolated_env):
+async def test_journal_summary_modal(tui_isolated_env: TuiEnv) -> None:
     """Summary ranks each Code's hours, largest first, with a total."""
     from textual.widgets import DataTable, Select
 
@@ -618,8 +650,9 @@ async def test_journal_summary_modal(tui_isolated_env):
 
         await pilot.click("#journal_summary")
         await pilot.pause()
-        assert isinstance(app.screen, JournalSummary)
-        table = app.screen.query_one(DataTable)
+        summary = app.screen
+        assert isinstance(summary, JournalSummary)
+        table = summary.query_one(DataTable)
         rows = [table.get_row_at(i) for i in range(table.row_count)]
         assert [row[0] for row in rows] == ["202", "101", ""]
         assert rows[0][1] == "Beta"
@@ -642,35 +675,40 @@ async def test_journal_summary_modal(tui_isolated_env):
         assert not isinstance(app.screen, JournalSummary)
 
 
-async def _open_day(journal, pilot, day):
+async def _open_day(journal: Journal, pilot: Pilot[None], day: date) -> None:
     """Switch the Journal to ``day`` and let the page load."""
     journal.query_one("#journal_date", Input).value = day.isoformat()
-    await pilot.pause()
+    # The date change can mount more rows or open the conflicts screen.
+    await pilot.wait_for_scheduled_animations()
 
 
-def _grid(journal):
+def _grid(journal: Journal) -> tuple[str, list[tuple[str | None, str, str]]]:
     """``(code, tag, out)`` for every non-blank row, plus the start time."""
     from textual.widgets import Select
 
-    rows = []
+    rows: list[tuple[str | None, str, str]] = []
     for row in range(journal.rows):
         code = journal.query_one(f"#journal_code_{row}", Select).value
         tag = journal.query_one(f"#journal_tag_{row}", Input).value
         out = journal.query_one(f"#journal_out_{row}", Input).value
         if code is not Select.NULL or tag or out:
-            rows.append((None if code is Select.NULL else code, tag, out))
+            if code is Select.NULL:
+                rows.append((None, tag, out))
+            else:
+                assert isinstance(code, str)
+                rows.append((code, tag, out))
     return journal.query_one("#journal_in_0", Input).value, rows
 
 
 JDAY = date(2026, 11, 2)
 
 
-def _jat(hour, minute=0):
+def _jat(hour: int, minute: int = 0) -> datetime:
     return datetime(JDAY.year, JDAY.month, JDAY.day, hour, minute)
 
 
 @pytest.mark.asyncio
-async def test_journal_autosaves_and_reloads(tui_isolated_env):
+async def test_journal_autosaves_and_reloads(tui_isolated_env: TuiEnv) -> None:
     """Pages save as you type and come back with their date."""
     import json
 
@@ -705,7 +743,8 @@ async def test_journal_autosaves_and_reloads(tui_isolated_env):
         # Leaving the applet saves immediately, without waiting.
         await app.action_launch_settings()
         await pilot.pause()
-        assert pages.load_page(date(2026, 11, 3)).start == "0700"
+        saved = pages.load_page(date(2026, 11, 3))
+        assert saved is not None and saved.start == "0700"
 
         journal = await _launch_journal(app, pilot)
         await _open_day(journal, pilot, JDAY)
@@ -721,7 +760,7 @@ async def test_journal_autosaves_and_reloads(tui_isolated_env):
 
 
 @pytest.mark.asyncio
-async def test_journal_long_page_adds_rows(tui_isolated_env):
+async def test_journal_long_page_adds_rows(tui_isolated_env: TuiEnv) -> None:
     """A saved page longer than the grid gets the rows it needs."""
     from thymed import journal as pages
     from thymed.tui import JOURNAL_ROWS
@@ -739,7 +778,7 @@ async def test_journal_long_page_adds_rows(tui_isolated_env):
 
 
 @pytest.mark.asyncio
-async def test_journal_built_from_database(tui_isolated_env):
+async def test_journal_built_from_database(tui_isolated_env: TuiEnv) -> None:
     """A day without a page is built from punches; Submit syncs, not duplicates."""
     from textual.widgets import Static
 
@@ -779,7 +818,7 @@ async def test_journal_built_from_database(tui_isolated_env):
 
 
 @pytest.mark.asyncio
-async def test_journal_overlaps_lock_the_day(tui_isolated_env):
+async def test_journal_overlaps_lock_the_day(tui_isolated_env: TuiEnv) -> None:
     """Overlapping punches show a read-only list and block Submit."""
     from textual.widgets import Button, DataTable, Select
 
@@ -804,7 +843,8 @@ async def test_journal_overlaps_lock_the_day(tui_isolated_env):
         await pilot.click("#journal_conflicts_close")
         await pilot.pause()
 
-        assert journal.locked
+        locked_on_open = journal.locked
+        assert locked_on_open
         assert journal.query_one("#journal_submit", Button).disabled
         journal.query_one("#journal_in_0", Input).value = "0700"
         journal.query_one("#journal_code_0", Select).value = "101"
@@ -824,7 +864,7 @@ async def test_journal_overlaps_lock_the_day(tui_isolated_env):
 
 
 @pytest.mark.asyncio
-async def test_journal_rebuild_and_clear(tui_isolated_env):
+async def test_journal_rebuild_and_clear(tui_isolated_env: TuiEnv) -> None:
     """Extra punches offer Rebuild; Clear forgets the page, not the punches."""
     from textual.widgets import Button, Select
 
@@ -855,8 +895,7 @@ async def test_journal_rebuild_and_clear(tui_isolated_env):
         await pilot.pause()
         # The saved page wins, but Rebuild is offered.
         assert _grid(journal) == ("0800", [("101", "keep?", "0900")])
-        rebuild = journal.query_one("#journal_rebuild", Button)
-        assert rebuild.display
+        assert journal.query_one("#journal_rebuild", Button).display
 
         # Saying no changes nothing.
         await pilot.click("#journal_rebuild")
@@ -874,7 +913,7 @@ async def test_journal_rebuild_and_clear(tui_isolated_env):
             "08:00",
             [("101", "", "09:00"), (None, "", "13:00"), ("202", "", "14:00")],
         )
-        assert not rebuild.display
+        assert not journal.query_one("#journal_rebuild", Button).display
         assert pages.load_page(JDAY) is None
 
         # Clearing rows that came from the database asks first.
@@ -893,11 +932,11 @@ async def test_journal_rebuild_and_clear(tui_isolated_env):
         assert journal.origins == [None] * journal.rows
         assert thymed.get_code(101).times == [(_jat(8), _jat(9))]
         # The punches are still there, so Rebuild can bring them back.
-        assert rebuild.display
+        assert journal.query_one("#journal_rebuild", Button).display
 
 
 @pytest.mark.asyncio
-async def test_journal_deleted_code_and_bad_file(tui_isolated_env):
+async def test_journal_deleted_code_and_bad_file(tui_isolated_env: TuiEnv) -> None:
     """Rows on deleted Codes still show; a corrupt file is reported, not replaced."""
     from textual.widgets import Select, Static
 
@@ -937,7 +976,7 @@ async def test_journal_deleted_code_and_bad_file(tui_isolated_env):
         assert thymed.get_code(101).times == []
 
 
-def _report_codes():
+def _report_codes() -> None:
     """Two ChargeCodes with closed punches on known days, plus an empty one."""
     today = datetime.combine(date.today(), datetime.min.time())
     alpha = thymed.ChargeCode("Alpha", "First", 101)
@@ -957,7 +996,7 @@ def _report_codes():
     thymed.ChargeCode("Gamma", "Never used", 303).write_class()
 
 
-def test_report_helpers(tui_isolated_env):
+def test_report_helpers(tui_isolated_env: TuiEnv) -> None:
     """Daily hours fill every day; durations and share bars format nicely."""
     from thymed.tui import daily_hours, format_duration, share_bar
 
@@ -979,7 +1018,7 @@ def test_report_helpers(tui_isolated_env):
 
 
 @pytest.mark.asyncio
-async def test_reporting_multiple_codes(tui_isolated_env):
+async def test_reporting_multiple_codes(tui_isolated_env: TuiEnv) -> None:
     """Several codes plot at once, keep their colors, and get totals."""
     from textual.widgets import DataTable, Select, SelectionList
 
@@ -1029,7 +1068,7 @@ async def test_reporting_multiple_codes(tui_isolated_env):
 
 
 @pytest.mark.asyncio
-async def test_reporting_selection_limit(tui_isolated_env):
+async def test_reporting_selection_limit(tui_isolated_env: TuiEnv) -> None:
     """Only as many codes as there are series colors can be selected."""
     from textual.widgets import SelectionList
 
@@ -1049,7 +1088,7 @@ async def test_reporting_selection_limit(tui_isolated_env):
 
 
 @pytest.mark.asyncio
-async def test_reporting_export(tui_isolated_env, tmp_path):
+async def test_reporting_export(tui_isolated_env: TuiEnv, tmp_path: Path) -> None:
     """Export writes one workbook and one CSV for the selected codes."""
     import pandas as pd
     from textual.widgets import SelectionList
@@ -1082,7 +1121,7 @@ async def test_reporting_export(tui_isolated_env, tmp_path):
     assert sorted(entries.code_id.unique()) == [101, 202]
 
 
-def test_report_buckets():
+def test_report_buckets() -> None:
     """Clustered bars coarsen as bars pile up; sums survive bucketing."""
     import pandas as pd
 
@@ -1108,7 +1147,7 @@ def test_report_buckets():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("chart", ["line", "cumulative", "stacked", "clustered"])
-async def test_reporting_chart_types(tui_isolated_env, chart):
+async def test_reporting_chart_types(tui_isolated_env: TuiEnv, chart: str) -> None:
     """Every chart type draws, short and long periods, without changing totals."""
     from textual.widgets import DataTable, Select, SelectionList, Static
 
@@ -1146,7 +1185,7 @@ async def test_reporting_chart_types(tui_isolated_env, chart):
 
 
 @pytest.mark.asyncio
-async def test_reporting_remembers_choices(tui_isolated_env):
+async def test_reporting_remembers_choices(tui_isolated_env: TuiEnv) -> None:
     """Period and chart type are saved, reloaded, and validated."""
     import toml
     from textual.widgets import Select
