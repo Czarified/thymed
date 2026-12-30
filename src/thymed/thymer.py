@@ -8,6 +8,7 @@ and tested with Textual.
 """
 
 import json
+from collections.abc import Iterator
 from time import monotonic
 from typing import no_type_check
 
@@ -149,7 +150,7 @@ class Thingy(Static):
 class HomePane(Container):
     """A view of Thymed ChargeCodes, and buttons to add timers."""
 
-    def compose(self) -> ComposeResult:
+    def compose(self) -> Iterator[Widget]:
         """Compose."""
         self.name_widget = Static("Thymed.\n")
         self.table_title_widget = Static(

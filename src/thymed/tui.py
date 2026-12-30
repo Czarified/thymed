@@ -14,7 +14,7 @@ import re
 from datetime import date, datetime, time, timedelta
 from importlib.metadata import version
 from pathlib import Path
-from typing import Any, Literal, no_type_check
+from typing import TYPE_CHECKING, Any, Literal, no_type_check
 
 import pandas as pd
 import textual
@@ -278,14 +278,21 @@ class ChargeManager(ScrollableContainer):
         )
 
 
-def daily_hours(code_id: int, start: date, end: date) -> pd.Series:
+# Only the pandas stubs support subscripting Series.
+if TYPE_CHECKING:
+    type _HoursSeries = pd.Series[float]
+else:
+    type _HoursSeries = pd.Series
+
+
+def daily_hours(code_id: int, start: date, end: date) -> _HoursSeries:
     """Hours charged to a ChargeCode on each day from ``start`` to ``end``.
 
     Every day in the range is present, so days without work are ``0.0``.
     Open punches (still clocked in) have no duration and don't count.
     """
     days = pd.date_range(start, end, freq="D")
-    by_day: pd.Series[float]
+    by_day: _HoursSeries
     try:
         df = TimeCard(int(code_id)).general_report(
             datetime.combine(start, time.min), datetime.combine(end, time.max)
