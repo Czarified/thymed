@@ -1,6 +1,7 @@
 """Test cases for the __main__ module."""
 
 import json
+from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
@@ -10,7 +11,7 @@ from thymed import __main__
 
 
 @pytest.fixture(autouse=True)
-def isolated_data(tmp_path, monkeypatch):
+def isolated_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
     """Point Thymed at throwaway files so the CLI never touches ~/.thymed."""
     data = tmp_path / "punches.dat"
     charges = tmp_path / "codes.json"
@@ -41,9 +42,10 @@ def create_code(runner: CliRunner, id: int, name: str = "test_code") -> None:
     assert result.exit_code == 0
 
 
-def punches(id: int) -> list:
+def punches(id: int) -> list[list[str]]:
     """Return the stored punches for a ChargeCode id."""
-    return json.loads(thymed._DATA.read_text()).get(str(id), [])
+    data: dict[str, list[list[str]]] = json.loads(thymed._DATA.read_text())
+    return data.get(str(id), [])
 
 
 # # #      T E S T S     # # #
@@ -61,7 +63,7 @@ def test_main_hello(runner: CliRunner) -> None:
     assert result.exit_code == 0
 
 
-def test_main_create(runner: CliRunner, isolated_data) -> None:
+def test_main_create(runner: CliRunner, isolated_data: tuple[Path, Path]) -> None:
     """Creating a ChargeCode writes it to the charges file."""
     _, charges = isolated_data
     create_code(runner, 7, name="seven")

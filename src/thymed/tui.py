@@ -14,7 +14,7 @@ import re
 from datetime import date, datetime, time, timedelta
 from importlib.metadata import version
 from pathlib import Path
-from typing import Any, no_type_check
+from typing import TYPE_CHECKING, Any, Literal, no_type_check
 
 import pandas as pd
 import textual
@@ -278,13 +278,21 @@ class ChargeManager(ScrollableContainer):
         )
 
 
-def daily_hours(code_id: int, start: date, end: date) -> pd.Series:
+# Only the pandas stubs support subscripting Series.
+if TYPE_CHECKING:
+    type _HoursSeries = pd.Series[float]
+else:
+    type _HoursSeries = pd.Series
+
+
+def daily_hours(code_id: int, start: date, end: date) -> _HoursSeries:
     """Hours charged to a ChargeCode on each day from ``start`` to ``end``.
 
     Every day in the range is present, so days without work are ``0.0``.
     Open punches (still clocked in) have no duration and don't count.
     """
     days = pd.date_range(start, end, freq="D")
+    by_day: _HoursSeries
     try:
         df = TimeCard(int(code_id)).general_report(
             datetime.combine(start, time.min), datetime.combine(end, time.max)
@@ -797,7 +805,7 @@ class Settings(ScrollableContainer):
     def on_select_changed(self, event: Select.Changed) -> None:
         """Persist dropdown settings as soon as they change."""
         if event.select.id == "setting_default":
-            if event.value is Select.NULL:
+            if not isinstance(event.value, (str, int)):
                 return
             if str(event.value) != str(thymed.get_setting("database", "default")):
                 thymed.set_default_code(int(event.value))
@@ -874,7 +882,7 @@ class Journal(Container):
         + " ".join([line.strip() for line in __doc__.split("\n")[1:]])
     )
 
-    def __init__(self, *args, **kwargs) -> None:
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.names = code_names()
         self.rows = JOURNAL_ROWS
@@ -1521,7 +1529,7 @@ class JournalConflicts(ModalScreen[None]):
             self.dismiss()
 
 
-class JournalSummary(ModalScreen):
+class JournalSummary(ModalScreen[None]):
     """The Journal's hours for each Code, largest first."""
 
     BINDINGS = [("escape", "dismiss", "Close")]
@@ -1592,7 +1600,7 @@ class Body(Container):
         yield PunchForm(id="applet")
 
 
-class AddScreen(ModalScreen):
+class AddScreen(ModalScreen[list[str]]):
     """Screen with a dialog to add a ChargeCode."""
 
     @no_type_check
@@ -1615,9 +1623,9 @@ class AddScreen(ModalScreen):
         )
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        charge_id = self.query_one("#charge_id").value
-        charge_name = self.query_one("#charge_name").value
-        charge_description = self.query_one("#charge_description").value
+        charge_id = self.query_one("#charge_id", Input).value
+        charge_name = self.query_one("#charge_name", Input).value
+        charge_description = self.query_one("#charge_description", Input).value
         data = [charge_id, charge_name, charge_description]
         if event.button.id == "submit":
             self.dismiss(data)
@@ -1625,10 +1633,10 @@ class AddScreen(ModalScreen):
             self.app.pop_screen()
 
 
-class RemoveScreen(ModalScreen):
+class RemoveScreen(ModalScreen[list[str]]):
     """Screen with a dialog to remove a ChargeCode."""
 
-    def get_data(self) -> list:
+    def get_data(self) -> list[tuple[str, str]]:
         """Function to retrieve Thymed data."""
         with open(thymed._CHARGES) as f:
             try:
@@ -1664,10 +1672,10 @@ class RemoveScreen(ModalScreen):
         )
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        charge_id = self.query_one("#charge_id").value
-        data = [charge_id]
         if event.button.id == "submit":
-            self.dismiss(data)
+            charge_id = self.query_one("#charge_id", Select).value
+            if isinstance(charge_id, str):
+                self.dismiss([charge_id])
         else:
             self.app.pop_screen()
 
@@ -1757,9 +1765,10 @@ class ThymedApp(App[None]):
                 self.screen.set_focus(None)
             sidebar.add_class("-hidden")
 
-    def punch(self, id: int):
+    def punch(self, id: int | str) -> None:
         """Method to do the chargecode punching."""
         title = "Punch"
+        severity: Literal["information", "error"]
         try:
             # To do the Thymed stuff for punching
             code = thymed.get_code(int(id))
@@ -1794,7 +1803,7 @@ class ThymedApp(App[None]):
     @textual.on(Button.Pressed, "#punch")
     def punch_pressed(self, event: Button.Pressed) -> None:
         """Event handler called when Buttons are pressed."""
-        field = self.query_one("#chargecode")
+        field = self.query_one("#chargecode", Input)
         id = field.value
         if id != "":
             field.value = ""
@@ -1829,7 +1838,7 @@ class ThymedApp(App[None]):
         callback function below.
         """
 
-        def add_code(data: list):
+        def add_code(data: list[str] | None) -> None:
             """Method to actually build a ChargeCode object.
 
             This method gets called after the AddScreen is dismissed.
@@ -1839,11 +1848,13 @@ class ThymedApp(App[None]):
             After we finish adding the code, we call get_data on
             the ChargeManager screen to refresh the table.
             """
+            if data is None:
+                return
             id, name, description = data
             charge = thymed.ChargeCode(name, description, int(id))
             charge.write_class()
 
-            applet = self.query_one("#applet")
+            applet = self.query_one("#applet", ChargeManager)
             applet.data = applet.get_data()
 
         self.push_screen(AddScreen(), add_code)
@@ -1856,7 +1867,7 @@ class ThymedApp(App[None]):
         callback function below.
         """
 
-        def remove_code(data: list):
+        def remove_code(data: list[str] | None) -> None:
             """Method to actually remove the ChargeCode and data.
 
             This method gets called after the RemoveScreen is dismissed.
@@ -1866,10 +1877,12 @@ class ThymedApp(App[None]):
             After we finish removing the code, we call get_data on
             the ChargeManager screen to refresh the table.
             """
+            if data is None:
+                return
             id = data[0]
             thymed.delete_charge(id)
 
-            applet = self.query_one("#applet")
+            applet = self.query_one("#applet", ChargeManager)
             applet.data = applet.get_data()
 
         self.push_screen(RemoveScreen(), remove_code)

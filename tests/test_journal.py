@@ -1,7 +1,9 @@
 """Tests for Journal pages: saving, loading, rebuilding and syncing."""
 
 import json
+from collections.abc import Iterator
 from datetime import date, datetime
+from pathlib import Path
 
 import pytest
 
@@ -14,13 +16,13 @@ from thymed.journal import JournalPage, JournalRow, Punch
 DAY = date(2026, 11, 2)
 
 
-def at(hour, minute=0, second=0, day=DAY):
+def at(hour: int, minute: int = 0, second: int = 0, day: date = DAY) -> datetime:
     """A datetime on the test day."""
     return datetime(day.year, day.month, day.day, hour, minute, second)
 
 
 @pytest.fixture
-def journal_env(tmp_path):
+def journal_env(tmp_path: Path) -> Iterator[Path]:
     """Point Thymed at throwaway data, charges and journal files."""
     data_file = tmp_path / "data.dat"
     charges_file = tmp_path / "charges.json"
@@ -49,7 +51,7 @@ def journal_env(tmp_path):
     thymed._DATA, thymed._CHARGES, thymed._JOURNAL = orig
 
 
-def store(punches):
+def store(punches: dict[str, list[tuple[datetime, ...]]]) -> None:
     """Write ``{code: [(in, out?), ...]}`` straight to the punch file."""
     data = {
         code: [[moment.isoformat() for moment in times] for times in entries]
@@ -58,15 +60,17 @@ def store(punches):
     thymed._DATA.write_text(json.dumps(data))
 
 
-def stored(code):
+def stored(code: int) -> list[tuple[datetime, ...]]:
     """The punches of one code, as read back by ChargeCode."""
-    return thymed.get_code(code).times
+    charge = thymed.get_code(code)
+    assert isinstance(charge, thymed.ChargeCode)
+    return charge.times
 
 
 # Parsing and rounding
 
 
-def test_parse_and_round():
+def test_parse_and_round() -> None:
     """Parsing accepts both formats and rounding goes to the nearest minute."""
     assert pages.parse_time(" ") is None
     assert pages.parse_time("0815") == pages.parse_time("08:15")
@@ -83,7 +87,7 @@ def test_parse_and_round():
 # The Journal file
 
 
-def test_page_round_trip(journal_env):
+def test_page_round_trip(journal_env: Path) -> None:
     """Pages survive saving and loading, minus trailing blank rows."""
     page = JournalPage(
         DAY,
@@ -119,14 +123,14 @@ def test_page_round_trip(journal_env):
     assert set(pages.read_journal()) == {"2026-11-03"}
 
 
-def test_blank_page_never_creates_the_file(journal_env):
+def test_blank_page_never_creates_the_file(journal_env: Path) -> None:
     """Opening and leaving an empty day doesn't litter the folder."""
     pages.save_page(JournalPage(DAY))
     pages.delete_page(DAY)
     assert not thymed._JOURNAL.exists()
 
 
-def test_bad_journal_files(journal_env):
+def test_bad_journal_files(journal_env: Path) -> None:
     """A corrupt file is reported, never overwritten."""
     assert pages.read_journal() == {}
     thymed._JOURNAL.write_text("  ")
@@ -155,7 +159,7 @@ def test_bad_journal_files(journal_env):
 # Reading the database
 
 
-def test_day_punches(journal_env):
+def test_day_punches(journal_env: Path) -> None:
     """Only punches that clocked in on the day count, sorted by time."""
     store(
         {
@@ -176,7 +180,7 @@ def test_day_punches(journal_env):
     ]
 
 
-def test_day_punches_bad_data(journal_env):
+def test_day_punches_bad_data(journal_env: Path) -> None:
     """Blank, missing and malformed data gives no punches instead of failing."""
     thymed._DATA.write_text("")
     assert pages.day_punches(DAY) == []
@@ -192,14 +196,14 @@ def test_day_punches_bad_data(journal_env):
 # Building a page from the database
 
 
-def test_build_empty_day():
+def test_build_empty_day() -> None:
     """No punches is a blank page, not an error."""
     result = pages.build_page(DAY, [])
     assert result.page == JournalPage(DAY)
     assert result.warnings == [] and result.overlaps == []
 
 
-def test_build_chains_and_breaks():
+def test_build_chains_and_breaks() -> None:
     """Back-to-back punches chain; gaps become break rows."""
     punches = [
         # Stored newest first: still sorted.
@@ -209,6 +213,7 @@ def test_build_chains_and_breaks():
     ]
     result = pages.build_page(DAY, punches, {"1": "One", "2": "Two"})
     page = result.page
+    assert page is not None
     assert result.warnings == []
     assert page.start == "08:00"
     assert [(r.code, r.out) for r in page.rows] == [
@@ -223,7 +228,7 @@ def test_build_chains_and_breaks():
     assert pages.unaccounted(page, punches) == []
 
 
-def test_build_rounds_seconds():
+def test_build_rounds_seconds() -> None:
     """CLI punches have seconds; the page rounds but keeps the exact origin."""
     punches = [
         Punch("1", at(8, 0, 12), at(9, 59, 45)),
@@ -231,15 +236,17 @@ def test_build_rounds_seconds():
         Punch("2", at(10, 0, 5), at(11, 0, 40)),
     ]
     page = pages.build_page(DAY, punches).page
+    assert page is not None
     assert page.start == "08:00"
     assert [(r.code, r.out) for r in page.rows] == [("1", "10:00"), ("2", "11:01")]
     assert page.rows[0].origin == ("1", "2026-11-02T08:00:12", "2026-11-02T09:59:45")
 
 
-def test_build_open_punch_last():
+def test_build_open_punch_last() -> None:
     """A punch still running becomes the last row, with no Out."""
     punches = [Punch("1", at(8), at(9)), Punch("2", at(9), None)]
     page = pages.build_page(DAY, punches).page
+    assert page is not None
     assert [(r.code, r.out) for r in page.rows] == [("1", "09:00"), ("2", "")]
     assert page.rows[1].origin == ("2", at(9).isoformat(), None)
 
@@ -261,7 +268,7 @@ def test_build_open_punch_last():
         ],
     ],
 )
-def test_build_refuses_overlaps(punches):
+def test_build_refuses_overlaps(punches: list[Punch]) -> None:
     """Overlapping punches can't be one timeline, so no page is built."""
     result = pages.build_page(DAY, punches)
     assert result.page is None
@@ -270,14 +277,14 @@ def test_build_refuses_overlaps(punches):
     assert punches[-1] in involved
 
 
-def test_overlap_tolerates_seconds():
+def test_overlap_tolerates_seconds() -> None:
     """Punches that only overlap by seconds round to back-to-back."""
     punches = [Punch("1", at(8), at(10, 0, 20)), Punch("2", at(10, 0, 10), at(11))]
     assert pages.find_overlaps(punches) == []
     assert pages.build_page(DAY, punches).page is not None
 
 
-def test_build_skips_what_a_page_cant_show():
+def test_build_skips_what_a_page_cant_show() -> None:
     """Midnight-crossing and sub-minute punches are left out, with a warning."""
     punches = [
         Punch("1", at(8), at(9)),
@@ -285,6 +292,7 @@ def test_build_skips_what_a_page_cant_show():
         Punch("2", at(22), at(1, day=date(2026, 11, 3))),
     ]
     result = pages.build_page(DAY, punches)
+    assert result.page is not None
     assert [(r.code, r.out) for r in result.page.rows] == [("1", "09:00")]
     assert any("under a minute" in w for w in result.warnings)
     assert any("past midnight" in w for w in result.warnings)
@@ -292,18 +300,20 @@ def test_build_skips_what_a_page_cant_show():
     assert pages.unaccounted(result.page, punches) == []
 
 
-def test_build_deleted_code():
+def test_build_deleted_code() -> None:
     """A punch on a deleted code still shows, once, with a warning."""
     punches = [Punch("9", at(8), at(9)), Punch("9", at(9), at(10))]
     result = pages.build_page(DAY, punches, {"1": "One"})
+    assert result.page is not None
     assert [r.code for r in result.page.rows] == ["9", "9"]
     assert result.warnings == ["Code 9 is no longer in the database."]
 
 
-def test_unaccounted_finds_later_punches():
+def test_unaccounted_finds_later_punches() -> None:
     """A punch logged from the CLI after the page was saved is spotted."""
     first = Punch("1", at(8), at(9))
     page = pages.build_page(DAY, [first]).page
+    assert page is not None
     later = Punch("2", at(14), at(15))
     assert pages.unaccounted(page, [first, later]) == [later]
 
@@ -311,7 +321,7 @@ def test_unaccounted_finds_later_punches():
 # Rows into entries
 
 
-def test_page_entries_validation():
+def test_page_entries_validation() -> None:
     """Rows are checked the same way the grid always checked them."""
     page = JournalPage(DAY, "", [JournalRow("1", out="0900")])
     with pytest.raises(ValueError, match="no In time"):
@@ -331,7 +341,7 @@ def test_page_entries_validation():
         pages.page_entries(page)
 
 
-def test_page_entries_open_row():
+def test_page_entries_open_row() -> None:
     """Only an untouched open punch may be missing its Out."""
     origin = ("1", at(9).isoformat(), None)
     page = JournalPage(DAY, "0900", [JournalRow("1", out="", origin=origin)])
@@ -345,14 +355,14 @@ def test_page_entries_open_row():
 # Syncing back to the database
 
 
-def sync(page):
+def sync(page: JournalPage) -> pages.SyncPlan:
     """Plan and apply a sync the way Submit does."""
     plan = pages.plan_sync(page, pages.day_punches(page.day))
     pages.apply_sync(plan, page, {"1", "2"})
     return plan
 
 
-def test_sync_new_rows_then_idempotent(journal_env):
+def test_sync_new_rows_then_idempotent(journal_env: Path) -> None:
     """New rows are added once; submitting again changes nothing."""
     page = JournalPage(
         DAY,
@@ -375,20 +385,22 @@ def test_sync_new_rows_then_idempotent(journal_env):
     assert stored(2) == [(at(10, 30), at(12))]
 
 
-def test_sync_rebuilt_page_writes_nothing(journal_env):
+def test_sync_rebuilt_page_writes_nothing(journal_env: Path) -> None:
     """Submitting a page built from the database is a no-op, seconds and all."""
     store({"1": [(at(8, 0, 12), at(9, 59, 45))], "2": [(at(10, 0, 5), at(11))]})
     before = thymed._DATA.read_text()
     page = pages.build_page(DAY, pages.day_punches(DAY)).page
+    assert page is not None
     plan = sync(page)
     assert plan.changes == 0 and len(plan.unchanged) == 2
     assert thymed._DATA.read_text() == before
 
 
-def test_sync_edited_out_replaces(journal_env):
+def test_sync_edited_out_replaces(journal_env: Path) -> None:
     """Editing a row's Out replaces its punch instead of adding another."""
     store({"1": [(at(8), at(10))], "2": [(at(10), at(12))]})
     page = pages.build_page(DAY, pages.day_punches(DAY)).page
+    assert page is not None
     page.rows[1].out = "1130"
     plan = sync(page)
     assert len(plan.replaces) == 1 and len(plan.unchanged) == 1
@@ -396,10 +408,11 @@ def test_sync_edited_out_replaces(journal_env):
     assert page.rows[1].origin == ("2", at(10).isoformat(), at(11, 30).isoformat())
 
 
-def test_sync_chained_in_change_replaces(journal_env):
+def test_sync_chained_in_change_replaces(journal_env: Path) -> None:
     """Changing a row's Out moves the next row's In, so both are replaced."""
     store({"1": [(at(8), at(10))], "2": [(at(10), at(12))]})
     page = pages.build_page(DAY, pages.day_punches(DAY)).page
+    assert page is not None
     page.rows[0].out = "0945"
     plan = sync(page)
     assert len(plan.replaces) == 2
@@ -407,30 +420,33 @@ def test_sync_chained_in_change_replaces(journal_env):
     assert stored(2) == [(at(9, 45), at(12))]
 
 
-def test_sync_code_change_moves_punch(journal_env):
+def test_sync_code_change_moves_punch(journal_env: Path) -> None:
     """Changing a row's Code moves the punch to the new Code."""
     store({"1": [(at(7), at(7, 30)), (at(8), at(10))]})
     page = pages.build_page(DAY, pages.day_punches(DAY)).page
+    assert page is not None
     page.rows[-1].code = "2"
     sync(page)
     assert stored(1) == [(at(7), at(7, 30))]
     assert stored(2) == [(at(8), at(10))]
 
 
-def test_sync_never_deletes(journal_env):
+def test_sync_never_deletes(journal_env: Path) -> None:
     """A removed row leaves its punch alone and reports it."""
     store({"1": [(at(8), at(10))], "2": [(at(10), at(12))]})
     page = pages.build_page(DAY, pages.day_punches(DAY)).page
+    assert page is not None
     page.rows[1] = JournalRow()
     plan = sync(page)
     assert plan.orphaned == [Punch("2", at(10), at(12))]
     assert stored(2) == [(at(10), at(12))]
 
 
-def test_sync_skips_stale_rows(journal_env):
+def test_sync_skips_stale_rows(journal_env: Path) -> None:
     """A row whose punch changed elsewhere isn't written over."""
     store({"1": [(at(8), at(10))]})
     page = pages.build_page(DAY, pages.day_punches(DAY)).page
+    assert page is not None
     # Someone fixes the punch from another tool...
     store({"1": [(at(8), at(10, 15))]})
     # ...while the page still says 10:00, edited to 10:30.
@@ -441,7 +457,7 @@ def test_sync_skips_stale_rows(journal_env):
     assert plan.orphaned == [Punch("1", at(8), at(10, 15))]
 
 
-def test_sync_keeps_open_punch_last(journal_env):
+def test_sync_keeps_open_punch_last(journal_env: Path) -> None:
     """Closed punches go before a code's open punch, so the next punch closes it."""
     store({"1": [(at(6), at(7)), (at(16),)]})
     page = JournalPage(DAY, "0800", [JournalRow("1", out="0900")])
@@ -451,10 +467,11 @@ def test_sync_keeps_open_punch_last(journal_env):
     assert times[-1] == (at(16),)
 
 
-def test_sync_closes_open_punch(journal_env):
+def test_sync_closes_open_punch(journal_env: Path) -> None:
     """Giving an open row an Out closes that punch; untouched, it stays open."""
     store({"1": [(at(8), at(9))], "2": [(at(9),)]})
     page = pages.build_page(DAY, pages.day_punches(DAY)).page
+    assert page is not None
     assert sync(page).changes == 0
     assert stored(2) == [(at(9),)]
 
@@ -464,7 +481,7 @@ def test_sync_closes_open_punch(journal_env):
     assert stored(2) == [(at(9), at(11))]
 
 
-def test_sync_missing_code_writes_nothing(journal_env):
+def test_sync_missing_code_writes_nothing(journal_env: Path) -> None:
     """A row on a deleted Code stops the whole Submit."""
     page = JournalPage(
         DAY, "0800", [JournalRow("1", out="0900"), JournalRow("9", out="1000")]
@@ -476,7 +493,7 @@ def test_sync_missing_code_writes_nothing(journal_env):
     assert page.rows[0].origin is None
 
 
-def test_set_journal_file(journal_env, tmp_path):
+def test_set_journal_file(journal_env: Path, tmp_path: Path) -> None:
     """The Journal file can be moved, and the choice is saved."""
     thymed_config = thymed._CONFIG
     thymed._CONFIG = tmp_path / "config.toml"

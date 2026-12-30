@@ -16,13 +16,13 @@ from thymed import ChargeCode, TimeCard, delete_charge
 # FIXTURES
 @pytest.fixture
 def fake_times(
-    start: dt.datetime = None,
-    end: dt.datetime = None,
+    start: dt.datetime | None = None,
+    end: dt.datetime | None = None,
     name: str = "FakeCode",
     description: str = "These times are fake.",
     id: int = 99999999,
     n: int = 60,
-    console: Console = None,
+    console: Console | None = None,
 ) -> None:
     """Temporary function for testing."""
     # Initialize default inputs
@@ -62,7 +62,7 @@ def fake_times(
 
     my_code = ChargeCode(name, description, id)
 
-    my_code.times = tuple(zip(ins, outs))
+    my_code.times = list(zip(ins, outs))
     my_code.write_class()
     my_code.write_json()
 
@@ -70,7 +70,7 @@ def fake_times(
 # # #      T E S T S     # # #
 
 
-def test_timecard():
+def test_timecard() -> None:
     """Doesn't raise an Exception.
 
     We pass an ID that doesn't exist. This will get a JSONDecodeError,
@@ -79,7 +79,7 @@ def test_timecard():
     _ = TimeCard(99999998)
 
 
-def test_weekly(fake_times):
+def test_weekly(fake_times: None) -> None:
     """Can build a TimeCard and pull the report."""
     weekly = TimeCard(99999999)
     df = weekly.weekly_report()
@@ -90,7 +90,7 @@ def test_weekly(fake_times):
     delete_charge("99999999")
 
 
-def test_period(fake_times):
+def test_period(fake_times: None) -> None:
     """Can build a TimeCard and pull the report."""
     period = TimeCard(99999999)
     df = period.pay_period_report()
@@ -101,7 +101,7 @@ def test_period(fake_times):
     delete_charge("99999999")
 
 
-def test_monthly(fake_times):
+def test_monthly(fake_times: None) -> None:
     """Can build a TimeCard and pull the report."""
     monthly = TimeCard(99999999)
     df = monthly.monthly_report()
@@ -115,13 +115,13 @@ def test_monthly(fake_times):
 if __name__ == "__main__":  # pragma: no cover
 
     def make_times(
-        start: dt.datetime = None,
-        end: dt.datetime = None,
+        start: dt.datetime | None = None,
+        end: dt.datetime | None = None,
         name: str = "FakeCode",
         description: str = "These times are fake.",
         id: int = 99999999,
         n: int = 60,
-        console: Console = None,
+        console: Console | None = None,
     ) -> None:
         """Temporary function for testing."""
         # Initialize default inputs
@@ -161,7 +161,7 @@ if __name__ == "__main__":  # pragma: no cover
 
         my_code = ChargeCode(name, description, id)
 
-        my_code.times = tuple(zip(ins, outs))
+        my_code.times = list(zip(ins, outs))
         my_code.write_class()
         my_code.write_json()
 

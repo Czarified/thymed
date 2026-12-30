@@ -72,13 +72,13 @@ def blank_code() -> ChargeCode:
 
 @pytest.fixture
 def fake_times(
-    start: dt.datetime = None,
-    end: dt.datetime = None,
+    start: dt.datetime | None = None,
+    end: dt.datetime | None = None,
     name: str = "FakeCode",
     description: str = "These times are fake.",
     id: int = 99999999,
     n: int = 250,
-    console: Console = None,
+    console: Console | None = None,
 ) -> None:
     """Temporary function for testing."""
     # Initialize default inputs
@@ -125,7 +125,7 @@ def fake_times(
     my_code = ChargeCode(name, description, id)
     console.print(my_code)
 
-    my_code.times = tuple(zip(ins, outs))
+    my_code.times = list(zip(ins, outs))
     my_code.write_class()
     my_code.write_json()
 
@@ -139,7 +139,7 @@ def test_create() -> None:
     assert not the_code.is_active
 
 
-def test_punch(blank_code) -> None:
+def test_punch(blank_code: ChargeCode) -> None:
     """Punches a charge code, sees active. Punches again, sees inactive."""
     blank_code.punch()
     assert blank_code.is_active
@@ -148,7 +148,7 @@ def test_punch(blank_code) -> None:
     assert not blank_code.is_active
 
 
-def test_data(blank_code) -> None:
+def test_data(blank_code: ChargeCode) -> None:
     """Write some data, and instantiate a code that recognizes the times."""
     blank_code.punch()
     time.sleep(0.1)
@@ -176,7 +176,7 @@ def test_multiple() -> None:
     remove_test_charge("2")
 
 
-def test_fake_time(fake_times, blank_code) -> None:
+def test_fake_time(fake_times: None, blank_code: ChargeCode) -> None:
     """Build some real data to work with."""
     blank_code.punch()
     time.sleep(0.1)
